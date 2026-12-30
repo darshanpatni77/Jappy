@@ -17,7 +17,7 @@ Boundary is a private-room cricket auction MVP. It has a React/Vite web client a
 - Per-room in-process locks around joins, player setup, auction start, bidding and settlement.
 - Helmet security headers, API rate limiting and production CORS origin restriction.
 - Installable Progressive Web App (PWA) with cached app shell/static assets for limited offline loading.
-- GitHub Actions checks API/importer syntax, API integration tests, frontend build, and production API/catalogue smoke tests.
+- GitHub Actions checks API/importer syntax, API integration tests, frontend build, production API/catalogue smoke tests, and a disposable end-to-end production auction (AI bid, human bid, purse deduction, unsold re-auction and room cleanup).
 
 ## Architecture
 
@@ -57,7 +57,7 @@ The importer downloads Cricsheet's IPL and men's T20 International JSON archives
 - `GET /api/catalog/seasons?competition=T20I%20Men`
 - `GET /api/catalog/players?season=2024&competition=IPL&search=Kohli`
 
-The Railway cron service runs `npm run import:ipl -w @boundary/api` weekly (Sunday 00:00 UTC). It upserts the source data into PostgreSQL.
+The Railway cron service runs `npm run import:ipl -w @boundary/api` weekly (Sunday 00:00 UTC). The latest successful import produced 16,916 player-season-team-competition records across 5,157 unique players. Production CI verifies IPL season coverage includes 2010 and 2020 and that the men's T20I catalogue is queryable.
 
 Cricsheet data is distributed under the Open Data Commons Attribution License (ODC-By). Preserve Cricsheet attribution and comply with the licence when redistributing derived data: https://cricsheet.org/matches/ and https://opendatacommons.org/licenses/odbl/1-0/.
 
