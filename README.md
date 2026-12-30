@@ -11,7 +11,7 @@ Boundary is a private-room cricket auction MVP. It has a React/Vite web client a
 - Manual player entry and season/competition-filtered catalogue search.
 - Live bidding with server-side validation of team credentials, auction state, bid amount, timer, purse and 25-player squad limit.
 - Automatic settlement on timer expiry, host pause/resume, +10-second extension, SOLD/UNSOLD settlement and host-triggered unsold-player re-auction.
-- Heuristic AI teams that consider player role needs, base price, aggression profile, purse and squad limit. Each bot currently makes at most one bid attempt per player.
+- Heuristic AI teams with selectable mixed, conservative, balanced or aggressive styles. Bots consider player role needs, base price, aggression profile, purse and squad limit, and currently make at most one bid attempt per player.
 - PostgreSQL room/team/player/event persistence and room restoration after API restart.
 - Redis Socket.IO adapter for cross-instance event fan-out.
 - Per-room in-process locks around joins, player setup, auction start, bidding and settlement.
