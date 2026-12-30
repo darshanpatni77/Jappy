@@ -19,9 +19,10 @@ async function cleanup(){
   }catch{}
 }
 try{
-  room=await request('/api/rooms',{method:'POST',body:{host:'Boundary CI Host',name:'Automated production smoke',purse:1000,bidIncrement:10,timerSeconds:10,aiTeams:1}});
+  room=await request('/api/rooms',{method:'POST',body:{host:'Boundary CI Host',name:'Automated production smoke',purse:1000,bidIncrement:10,timerSeconds:10,aiTeams:1,aiStyle:'aggressive'}});
   hostToken=room.hostToken;
   assert.ok(room.code&&hostToken&&room.teamToken);
+  assert.equal(room.teams.find(t=>t.name==='AI Team 1').strategy.style,'aggressive');
   const hostTeamToken=room.teamToken;
   await request('/api/rooms/'+room.code+'/players',{method:'POST',hostToken,body:{players:[
     {id:'ci-batter-'+Date.now(),name:'CI Test Batter',role:'Batter',basePrice:20},
