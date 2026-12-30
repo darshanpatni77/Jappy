@@ -149,6 +149,17 @@ app.post('/api/rooms/:code/settle',async req=>{
   const r=getRoom(req.params.code);hostOnly(r,req.body?.actor);if(r.status!=='live')throw fail('Auction is not live',409);
   await settle(r);return publicRoom(r);
 });
+app.post('/api/rooms/:code/reauction',async req=>{
+  const r=getRoom(req.params.code);hostOnly(r,req.body?.actor);
+  if(r.status!=='completed')throw fail('The first auction must be completed before the unsold round',409);
+  const unsold=r.players.filter(p=>p.status==='unsold');
+  if(!unsold.length)throw fail('There are no unsold players to auction',409);
+  for(const p of unsold)p.status='queued';
+  const next=unsold[0];r.currentPlayerId=next.id;r.currentBid=next.basePrice;r.leadingTeam=null;
+  r.endsAt=now()+r.timerSeconds*1000;r.status='live';
+  await persistRoom(r);await saveEvent(r.code,'unsold_round_started',{players:unsold.length});
+  emitRoom(r.code);return publicRoom(r);
+});
 app.post('/api/rooms/:code/control',async req=>{
   const r=getRoom(req.params.code);hostOnly(r,req.body?.actor);const action=req.body?.action;
   if(action==='pause'&&r.status==='live'){r.pausedRemaining=Math.max(0,(r.endsAt??now())-now());r.endsAt=null;r.status='paused';}
