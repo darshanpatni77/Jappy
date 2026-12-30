@@ -21,7 +21,8 @@ function seasonNumber(value){
   let n=Number(s);if(n<100)n+=2000;return n;
 }
 function ingestMatch(match,matchId,competition){
-  const info=match.info??{},season=seasonNumber(info.season??info.dates?.[0]?.slice(0,4));
+  const info=match.info??{},season=seasonNumber(info.dates?.[0]?.slice(0,4)??info.season);
+  if(competition==='T20I Men'&&info.team_type!=='international')return;
   if(!Number.isInteger(season)||season<2008||season>2026)return;
   const registry=info.registry?.people??{};
   const matchPlayers=new Map();
