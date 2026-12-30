@@ -228,6 +228,12 @@ app.post('/api/rooms/:code/control',async req=>withRoomLock(req.params.code,asyn
   else throw fail('Control unavailable in current state',409);
   await persistRoom(r);await saveEvent(r.code,action,{});emitRoom(r.code);return publicRoom(r);
 }));
+app.delete('/api/rooms/:code',async req=>withRoomLock(req.params.code,async()=>{
+  const r=getRoom(req.params.code);hostOnly(r,req.headers['x-host-token']);
+  if(['live','paused'].includes(r.status))throw fail('Finish or pause is not enough; settle the auction before deleting the room',409);
+  if(pool){const client=await pool.connect();try{await client.query('BEGIN');await client.query('DELETE FROM auction_events WHERE room_code=$1',[r.code]);await client.query('DELETE FROM auction_rooms WHERE code=$1',[r.code]);await client.query('COMMIT');}catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}}
+  rooms.delete(r.code);return {deleted:true,code:r.code};
+}));
 io.on('connection',socket=>socket.on('room:join',code=>{if(typeof code==='string'&&rooms.has(code.toUpperCase()))socket.join(code.toUpperCase());}));
 async function restoreRooms(){
   if(!pool)return;
