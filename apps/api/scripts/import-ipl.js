@@ -124,6 +124,7 @@ async function main(){
     await client.query('COMMIT');inTransaction=false;
     console.log('Imported '+rows.length+' player-season-team-competition records and '+catalogRows.length+' unique players from Cricsheet.');
   }catch(error){if(inTransaction)await client.query('ROLLBACK');throw error;}
-  finally{client.release();await pool.end();}
+  finally{client.release();}
+  await pool.end();
 }
 main().catch(async error=>{console.error(error);await pool.end();process.exitCode=1;});
