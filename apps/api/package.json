@@ -17,7 +17,7 @@
     "redis": "^4.7.0",
     "@socket.io/redis-adapter": "^8.3.0",
     "yauzl": "^3.2.0",
-    "@fastify/helmet": "^12.1.0",
-    "@fastify/rate-limit": "^10.2.1"
+    "@fastify/helmet": "^13.2.1",
+    "@fastify/rate-limit": "^11.3.1"
   }
 }
