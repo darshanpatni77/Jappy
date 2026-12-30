@@ -8,6 +8,7 @@ Boundary is a private-room cricket auction MVP. The repository contains a React/
 - Join a room with a team name; up to 10 teams per room.
 - Configure starting purse, minimum bid increment and per-bid timer when creating a room.
 - Host can add players with a name, role and base price.
+- Host can create up to nine AI teams. Bots use a transparent role-needs and purse-aware bidding cap, and submit at most one bid per player.
 - Start, pause and resume an auction; extend the live timer by 10 seconds.
 - Place bids with server-side checks for room state, team membership, minimum bid, timer and available purse.
 - Host settles each player as SOLD or UNSOLD; sold players are added to the winning team's roster and the purse is deducted.
@@ -47,8 +48,8 @@ The API now uses Fastify's own HTTP server (with Socket.IO attached to it), chec
 
 - Host authorization is still based on the host name supplied by the client; it must be replaced with signed room credentials and participant authentication before public use.
 - Redis is provisioned but not yet integrated for distributed room state, locks, or multi-instance Socket.IO.
-- AI bidding teams and their strategy controls are not yet implemented.
-- No verified, licensed, season-by-season IPL player catalogue (2008–2026) has been imported. Player lists can currently be added manually through the room API.
+- AI strategy is a first heuristic implementation, not a trained model; strategy tuning, fairness review and extensive simulations remain outstanding.
+- A Cricsheet IPL ingestion job and season/player search API have been added. Import execution and catalogue coverage must be verified before treating the player catalogue as complete; inferred playing roles are approximate and auction prices/retentions are not supplied by this source.
 - GitHub Actions now runs API syntax checks, API integration tests (credential enforcement, bidding, settlement, purse deduction and unsold re-auction), and a production frontend build. Concurrency, load, security penetration and browser end-to-end tests remain outstanding.
 - Android packaging, push notifications, and store release remain outstanding.
 
@@ -58,3 +59,8 @@ Do not use this build for paid or other high-stakes auctions until the security,
 ### Player catalogue data source plan
 
 The intended historical IPL match/player source is [Cricsheet](https://cricsheet.org/matches/). Its JSON/YAML/CSV data is published under the Open Data Commons Attribution License (ODC-By); Boundary must preserve Cricsheet attribution and comply with that licence when redistributing a derived player catalogue. The ingestion job and season-specific catalogue import are not yet complete. Player names and season participation should be derived from match line-ups, while role, nationality, auction price and retention status require separate verified sources rather than guesswork.
+
+
+### IPL catalogue import
+
+The Railway project includes a one-off cron service named `boundary-ipl-importer` that runs `npm run import:ipl -w @boundary/api`. It downloads Cricsheet's IPL JSON archive, extracts season/team/player participation and basic batting/bowling activity, and upserts the derived catalogue into PostgreSQL. The importer deliberately does not invent auction prices or wicketkeeper labels; those require additional sources and review. The catalogue endpoints are `GET /api/catalog/seasons` and `GET /api/catalog/players?season=2024&search=Kohli`.
