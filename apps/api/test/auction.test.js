@@ -57,6 +57,12 @@ test('room credentials protect host/team actions and auction flow settles correc
   const secondRound = await reauction.json();
   assert.equal(secondRound.status,'live');
   assert.equal(secondRound.currentPlayer.name,'Player B');
+  const finish=await fetch(base+'/api/rooms/'+room.code+'/settle',{method:'POST',headers:{'content-type':'application/json','x-host-token':room.hostToken},body:'{}'});
+  assert.equal(finish.status,200);
+  const remove=await fetch(base+'/api/rooms/'+room.code,{method:'DELETE',headers:{'x-host-token':room.hostToken}});
+  assert.equal(remove.status,200);
+  const missing=await fetch(base+'/api/rooms/'+room.code);
+  assert.equal(missing.status,404);
 });
 
 test('configured AI team evaluates player need and places an automatic bid', async (t) => {
