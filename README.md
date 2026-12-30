@@ -63,6 +63,10 @@ Cricsheet data is distributed under the Open Data Commons Attribution License (O
 
 **Catalogue limitations:** Cricsheet records match participants, not every player registered for an auction. It does not supply auction base prices, retention status or complete auction outcomes. Roles are inferred from batting/bowling activity and are approximate; wicketkeeper labels and nationality are not sourced here. The imported international pool is men's T20I only. The catalogue should not be represented as a complete official IPL auction register.
 
+## Android build
+
+The GitHub Actions workflow `.github/workflows/android-debug.yml` builds a Capacitor Android debug APK and uploads the `boundary-android-debug-apk` artifact for 14 days. Download the artifact ZIP from the workflow run, extract `app-debug.apk`, and install it on an Android device. This is a debug build, not a Play Store release.
+
 ## Deployment
 
 - Website: https://boundary-jappy4.vercel.app
@@ -79,6 +83,6 @@ Railway API environment includes `PORT`, `WEB_ORIGIN`, PostgreSQL credential com
 - Official auction registration, retention and price datasets with separate provenance/verification.
 - Women's cricket catalogue and additional formats.
 - Comprehensive load, concurrency, penetration and browser end-to-end testing.
-- Native Android APK/AAB, push notifications and Play Store release. The PWA can be installed from supported Android browsers, but it is not a native Android app.
+- A Capacitor Android wrapper is now generated in CI and a debug APK artifact is built successfully. The APK is debug-signed for testing only; release keystore signing, AAB generation, native push notifications and Play Store release remain outstanding. The PWA can also be installed from supported Android browsers.
 
 Do not use this MVP for paid or other high-stakes auctions until the remaining security, concurrency and operational work is completed.
