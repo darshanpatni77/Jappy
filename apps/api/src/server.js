@@ -168,13 +168,13 @@ app.post('/api/rooms', async (req,reply) => {
   rooms.set(code,r);
   await persistRoom(r);await saveEvent(code,'room_created',{host,name});reply.code(201);return {...publicRoom(r),hostToken,teamToken};
 });
-app.post('/api/rooms/:code/join',async(req,reply)=>{
+app.post('/api/rooms/:code/join',async(req,reply)=>withRoomLock(req.params.code,async()=>{
   const r=getRoom(req.params.code),name=String(req.body?.teamName??'').trim();
   if(!name)throw fail('Team name is required');if(r.teams.has(name))throw fail('Team name already exists',409);
   if(r.teams.size>=10)throw fail('Room is full (10 teams maximum)',409);if(r.status!=='waiting')throw fail('Auction already started',409);
   const teamToken=makeToken();r.teams.set(name,{name,purse:r.purse,roster:[],isHost:false,isAI:false,tokenHash:hashToken(teamToken)});await persistRoom(r);emitRoom(r.code);return {...publicRoom(r),teamToken};
-});
-app.post('/api/rooms/:code/players',async(req,reply)=>{
+}));
+app.post('/api/rooms/:code/players',async(req,reply)=>withRoomLock(req.params.code,async()=>{
   const r=getRoom(req.params.code);hostOnly(r,req.headers['x-host-token']);if(r.status!=='waiting')throw fail('Players can only be added before the auction',409);
   const list=Array.isArray(req.body.players)?req.body.players:[req.body.player];
   if(!list.length||list.length>500)throw fail('Provide between 1 and 500 players');
@@ -184,13 +184,13 @@ app.post('/api/rooms/:code/players',async(req,reply)=>{
     r.players.push({id,name,role:String(p.role??'All-rounder'),basePrice:Math.max(1,Math.round(Number(p.basePrice)||20)),status:'queued',soldTo:null,soldPrice:null});
   }
   await persistRoom(r);emitRoom(r.code);reply.code(201);return publicRoom(r);
-});
-app.post('/api/rooms/:code/start',async req=>{
+}));
+app.post('/api/rooms/:code/start',async req=>withRoomLock(req.params.code,async()=>{
   const r=getRoom(req.params.code);hostOnly(r,req.headers['x-host-token']);
   if(r.status!=='waiting'||!r.players.length)throw fail('Add players before starting, and start only once',409);
   const p=r.players.find(x=>x.status==='queued');r.status='live';r.currentPlayerId=p?.id??null;r.currentBid=p?.basePrice??0;r.endsAt=now()+r.timerSeconds*1000;
   await persistRoom(r);await saveEvent(r.code,'auction_started',{});emitRoom(r.code);return publicRoom(r);
-});
+}));
 app.post('/api/rooms/:code/bid',async req=>withRoomLock(req.params.code,async()=>{
   const r=getRoom(req.params.code),team=r.teams.get(String(req.body?.teamName??''));
   if(!team) throw fail('Team not found',404);
