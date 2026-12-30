@@ -12,10 +12,13 @@ const pool=new pg.Pool({connectionString:databaseUrl,ssl:process.env.DATABASE_SS
 const players=new Map();
 const playerId=(name,registry)=>registry?.[name]??createHash('sha1').update(name.toLowerCase()).digest('hex').slice(0,16);
 function seasonNumber(value){
-  const s=String(value??'');const parts=s.split('/');
-  let n=Number(parts.length>1?parts.at(-1):s);
-  if(n<100)n+=2000;
-  return n;
+  const s=String(value??'').trim(),parts=s.split('/');
+  if(parts.length>1){
+    const first=Number(parts[0]),last=Number(parts.at(-1));
+    if(Number.isInteger(first)&&first>=2008)return first;
+    if(Number.isInteger(last))return last<100?2000+last:last;
+  }
+  let n=Number(s);if(n<100)n+=2000;return n;
 }
 function ingestMatch(match,matchId,competition){
   const info=match.info??{},season=seasonNumber(info.season??info.dates?.[0]?.slice(0,4));
@@ -85,6 +88,7 @@ async function main(){
       ALTER TABLE player_seasons ADD CONSTRAINT player_seasons_pkey PRIMARY KEY(competition,season,team,player_id);
       DROP INDEX IF EXISTS player_seasons_lookup_idx;
       CREATE INDEX player_seasons_lookup_idx ON player_seasons(competition,season,team);
+      DELETE FROM player_seasons;
     `);
     for(const p of players.values()){
       const batting=p.batting.size,bowling=p.bowling.size;
