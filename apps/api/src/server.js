@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
+import helmet from '@fastify/helmet';
+import rateLimit from '@fastify/rate-limit';
 import pg from 'pg';
 import { Server as SocketServer } from 'socket.io';
 import { createAdapter } from '@socket.io/redis-adapter';
@@ -10,6 +12,8 @@ import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 
 const app = Fastify({ logger: true, bodyLimit: 1024 * 1024 });
 await app.register(cors, { origin: process.env.WEB_ORIGIN?.split(',') ?? true });
+await app.register(helmet);
+await app.register(rateLimit, { max: 120, timeWindow: '1 minute' });
 const io = new SocketServer(app.server, { cors: { origin: process.env.WEB_ORIGIN?.split(',') ?? '*' } });
 let redisPub = null, redisSub = null;
 if (process.env.REDIS_HOST) {
@@ -37,7 +41,7 @@ const pool = databaseUrl ? new pg.Pool({
 }) : null;
 const rooms = new Map();
 const now = () => Date.now();
-const roomCode = () => randomBytes(3).toString('hex').toUpperCase();
+const roomCode = () => randomBytes(8).toString('hex').toUpperCase();
 const fail = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
 const makeToken = () => randomBytes(32).toString('base64url');
 const hashToken = (value) => createHash('sha256').update(String(value ?? '')).digest('hex');
