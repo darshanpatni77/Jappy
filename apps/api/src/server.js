@@ -3,7 +3,7 @@ import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import pg from 'pg';
 import { Server as SocketServer } from 'socket.io';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 
 const app = Fastify({ logger: true, bodyLimit: 1024 * 1024 });
 await app.register(cors, { origin: process.env.WEB_ORIGIN?.split(',') ?? true });
@@ -20,6 +20,9 @@ const rooms = new Map();
 const now = () => Date.now();
 const roomCode = () => randomBytes(3).toString('hex').toUpperCase();
 const fail = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
+const makeToken = () => randomBytes(32).toString('base64url');
+const hashToken = (value) => createHash('sha256').update(String(value ?? '')).digest('hex');
+const tokenMatches = (candidate, stored) => { if (!candidate || !stored) return false; const a=Buffer.from(hashToken(candidate)); const b=Buffer.from(stored); return a.length===b.length && timingSafeEqual(a,b); };
 
 async function initDb() {
   if (!pool) return;
@@ -27,18 +30,20 @@ async function initDb() {
     CREATE TABLE IF NOT EXISTS auction_rooms (
       code TEXT PRIMARY KEY, name TEXT NOT NULL, host TEXT NOT NULL,
       purse BIGINT NOT NULL, bid_increment BIGINT NOT NULL, timer_seconds INT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'waiting', created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      status TEXT NOT NULL DEFAULT 'waiting', host_token_hash TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     ALTER TABLE auction_rooms ADD COLUMN IF NOT EXISTS current_player_id TEXT;
     ALTER TABLE auction_rooms ADD COLUMN IF NOT EXISTS current_bid BIGINT NOT NULL DEFAULT 0;
     ALTER TABLE auction_rooms ADD COLUMN IF NOT EXISTS leading_team TEXT;
     ALTER TABLE auction_rooms ADD COLUMN IF NOT EXISTS ends_at BIGINT;
     ALTER TABLE auction_rooms ADD COLUMN IF NOT EXISTS paused_remaining BIGINT;
+    ALTER TABLE auction_rooms ADD COLUMN IF NOT EXISTS host_token_hash TEXT;
     CREATE TABLE IF NOT EXISTS auction_teams (
       room_code TEXT REFERENCES auction_rooms(code) ON DELETE CASCADE,
-      name TEXT NOT NULL, purse BIGINT NOT NULL, roster JSONB NOT NULL DEFAULT '[]',
+      name TEXT NOT NULL, purse BIGINT NOT NULL, roster JSONB NOT NULL DEFAULT '[]', token_hash TEXT,
       PRIMARY KEY(room_code, name)
     );
+    ALTER TABLE auction_teams ADD COLUMN IF NOT EXISTS token_hash TEXT;
     CREATE TABLE IF NOT EXISTS auction_players (
       room_code TEXT REFERENCES auction_rooms(code) ON DELETE CASCADE,
       player_id TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL,
@@ -54,7 +59,7 @@ async function initDb() {
 const emitRoom = (code) => io.to(code).emit('room:update', publicRoom(rooms.get(code)));
 function publicRoom(r) {
   return { code:r.code, name:r.name, host:r.host, purse:r.purse, bidIncrement:r.bidIncrement,
-    timerSeconds:r.timerSeconds, status:r.status, teams:[...r.teams.values()], players:r.players,
+    timerSeconds:r.timerSeconds, status:r.status, teams:[...r.teams.values()].map(({tokenHash,...t})=>t), players:r.players,
     currentPlayer:r.players.find(p=>p.id===r.currentPlayerId) ?? null, currentBid:r.currentBid,
     leadingTeam:r.leadingTeam, endsAt:r.endsAt };
 }
@@ -66,13 +71,13 @@ async function persistRoom(r) {
   const c=await pool.connect();
   try {
     await c.query('BEGIN');
-    await c.query(`INSERT INTO auction_rooms(code,name,host,purse,bid_increment,timer_seconds,status,current_player_id,current_bid,leading_team,ends_at,paused_remaining)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+    await c.query(`INSERT INTO auction_rooms(code,name,host,purse,bid_increment,timer_seconds,status,current_player_id,current_bid,leading_team,ends_at,paused_remaining,host_token_hash)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
       ON CONFLICT(code) DO UPDATE SET status=EXCLUDED.status,current_player_id=EXCLUDED.current_player_id,
       current_bid=EXCLUDED.current_bid,leading_team=EXCLUDED.leading_team,ends_at=EXCLUDED.ends_at,paused_remaining=EXCLUDED.paused_remaining`,
-      [r.code,r.name,r.host,r.purse,r.bidIncrement,r.timerSeconds,r.status,r.currentPlayerId,r.currentBid,r.leadingTeam,r.endsAt,r.pausedRemaining]);
-    for (const t of r.teams.values()) await c.query(`INSERT INTO auction_teams(room_code,name,purse,roster) VALUES($1,$2,$3,$4)
-      ON CONFLICT(room_code,name) DO UPDATE SET purse=EXCLUDED.purse,roster=EXCLUDED.roster`,[r.code,t.name,t.purse,JSON.stringify(t.roster)]);
+      [r.code,r.name,r.host,r.purse,r.bidIncrement,r.timerSeconds,r.status,r.currentPlayerId,r.currentBid,r.leadingTeam,r.endsAt,r.pausedRemaining,r.hostTokenHash]);
+    for (const t of r.teams.values()) await c.query(`INSERT INTO auction_teams(room_code,name,purse,roster,token_hash) VALUES($1,$2,$3,$4,$5)
+      ON CONFLICT(room_code,name) DO UPDATE SET purse=EXCLUDED.purse,roster=EXCLUDED.roster,token_hash=COALESCE(EXCLUDED.token_hash,auction_teams.token_hash)`,[r.code,t.name,t.purse,JSON.stringify(t.roster),t.tokenHash]);
     for (const p of r.players) await c.query(`INSERT INTO auction_players(room_code,player_id,name,role,base_price,status,sold_to,sold_price)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(room_code,player_id) DO UPDATE SET status=EXCLUDED.status,sold_to=EXCLUDED.sold_to,sold_price=EXCLUDED.sold_price`,
       [r.code,p.id,p.name,p.role,p.basePrice,p.status,p.soldTo,p.soldPrice]);
@@ -80,7 +85,7 @@ async function persistRoom(r) {
   } catch(e) { await c.query('ROLLBACK'); throw e; } finally { c.release(); }
 }
 function getRoom(code) { const r=rooms.get(String(code).toUpperCase()); if(!r) throw fail('Room not found',404); return r; }
-function hostOnly(r,actor) { if(actor!==r.host) throw fail('Only the host can perform this action',403); }
+function hostOnly(r,provided) { if(!tokenMatches(provided,r.hostTokenHash)) throw fail('Valid host room credential required',403); }
 async function settle(r,automatic=false) {
   const p=r.players.find(x=>x.id===r.currentPlayerId); if(!p || !['live','paused'].includes(r.status)) return;
   const t=r.leadingTeam?r.teams.get(r.leadingTeam):null;
@@ -109,18 +114,19 @@ app.post('/api/rooms', async (req,reply) => {
   const bidIncrement=Math.min(1000000,Math.max(1,Number(b.bidIncrement)||10));
   const timerSeconds=Math.min(120,Math.max(10,Number(b.timerSeconds)||20));
   let code=roomCode(); while(rooms.has(code)) code=roomCode();
-  const r={code,name,host,purse,bidIncrement,timerSeconds,status:'waiting',teams:new Map(),players:[],currentPlayerId:null,currentBid:0,leadingTeam:null,endsAt:null,pausedRemaining:null};
-  r.teams.set(host,{name:host,purse,roster:[],isHost:true});rooms.set(code,r);
-  await persistRoom(r);await saveEvent(code,'room_created',{host,name});reply.code(201);return publicRoom(r);
+  const hostToken=makeToken(),teamToken=makeToken();
+  const r={code,name,host,purse,bidIncrement,timerSeconds,status:'waiting',teams:new Map(),players:[],currentPlayerId:null,currentBid:0,leadingTeam:null,endsAt:null,pausedRemaining:null,hostTokenHash:hashToken(hostToken)};
+  r.teams.set(host,{name:host,purse,roster:[],isHost:true,tokenHash:hashToken(teamToken)});rooms.set(code,r);
+  await persistRoom(r);await saveEvent(code,'room_created',{host,name});reply.code(201);return {...publicRoom(r),hostToken,teamToken};
 });
 app.post('/api/rooms/:code/join',async(req,reply)=>{
   const r=getRoom(req.params.code),name=String(req.body?.teamName??'').trim();
   if(!name)throw fail('Team name is required');if(r.teams.has(name))throw fail('Team name already exists',409);
   if(r.teams.size>=10)throw fail('Room is full (10 teams maximum)',409);if(r.status!=='waiting')throw fail('Auction already started',409);
-  r.teams.set(name,{name,purse:r.purse,roster:[],isHost:false});await persistRoom(r);emitRoom(r.code);return publicRoom(r);
+  const teamToken=makeToken();r.teams.set(name,{name,purse:r.purse,roster:[],isHost:false,tokenHash:hashToken(teamToken)});await persistRoom(r);emitRoom(r.code);return {...publicRoom(r),teamToken};
 });
 app.post('/api/rooms/:code/players',async(req,reply)=>{
-  const r=getRoom(req.params.code);hostOnly(r,req.body?.actor);if(r.status!=='waiting')throw fail('Players can only be added before the auction',409);
+  const r=getRoom(req.params.code);hostOnly(r,req.headers['x-host-token']);if(r.status!=='waiting')throw fail('Players can only be added before the auction',409);
   const list=Array.isArray(req.body.players)?req.body.players:[req.body.player];
   if(!list.length||list.length>500)throw fail('Provide between 1 and 500 players');
   for(const p of list.filter(Boolean)){
@@ -131,13 +137,15 @@ app.post('/api/rooms/:code/players',async(req,reply)=>{
   await persistRoom(r);emitRoom(r.code);reply.code(201);return publicRoom(r);
 });
 app.post('/api/rooms/:code/start',async req=>{
-  const r=getRoom(req.params.code);hostOnly(r,req.body?.actor);
+  const r=getRoom(req.params.code);hostOnly(r,req.headers['x-host-token']);
   if(r.status!=='waiting'||!r.players.length)throw fail('Add players before starting, and start only once',409);
   const p=r.players.find(x=>x.status==='queued');r.status='live';r.currentPlayerId=p?.id??null;r.currentBid=p?.basePrice??0;r.endsAt=now()+r.timerSeconds*1000;
   await persistRoom(r);await saveEvent(r.code,'auction_started',{});emitRoom(r.code);return publicRoom(r);
 });
 app.post('/api/rooms/:code/bid',async req=>{
   const r=getRoom(req.params.code),team=r.teams.get(String(req.body?.teamName??''));
+  if(!team) throw fail('Team not found',404);
+  if(!tokenMatches(req.headers['x-team-token'],team.tokenHash)) throw fail('Valid team room credential required',403);
   if(r.status!=='live'||!r.currentPlayerId)throw fail('No active player',409);
   if(!team)throw fail('Team not found',404);
   if(r.endsAt&&now()>=r.endsAt){await settle(r,true);throw fail('Bidding timer expired',409);}
@@ -149,11 +157,11 @@ app.post('/api/rooms/:code/bid',async req=>{
   await persistRoom(r);await saveEvent(r.code,'bid',{team:team.name,amount});emitRoom(r.code);return publicRoom(r);
 });
 app.post('/api/rooms/:code/settle',async req=>{
-  const r=getRoom(req.params.code);hostOnly(r,req.body?.actor);if(r.status!=='live')throw fail('Auction is not live',409);
+  const r=getRoom(req.params.code);hostOnly(r,req.headers['x-host-token']);if(r.status!=='live')throw fail('Auction is not live',409);
   await settle(r);return publicRoom(r);
 });
 app.post('/api/rooms/:code/reauction',async req=>{
-  const r=getRoom(req.params.code);hostOnly(r,req.body?.actor);
+  const r=getRoom(req.params.code);hostOnly(r,req.headers['x-host-token']);
   if(r.status!=='completed')throw fail('The first auction must be completed before the unsold round',409);
   const unsold=r.players.filter(p=>p.status==='unsold');
   if(!unsold.length)throw fail('There are no unsold players to auction',409);
@@ -164,7 +172,7 @@ app.post('/api/rooms/:code/reauction',async req=>{
   emitRoom(r.code);return publicRoom(r);
 });
 app.post('/api/rooms/:code/control',async req=>{
-  const r=getRoom(req.params.code);hostOnly(r,req.body?.actor);const action=req.body?.action;
+  const r=getRoom(req.params.code);hostOnly(r,req.headers['x-host-token']);const action=req.body?.action;
   if(action==='pause'&&r.status==='live'){r.pausedRemaining=Math.max(0,(r.endsAt??now())-now());r.endsAt=null;r.status='paused';}
   else if(action==='resume'&&r.status==='paused'){r.endsAt=now()+(r.pausedRemaining??r.timerSeconds*1000);r.status='live';r.pausedRemaining=null;}
   else if(action==='extend'&&r.status==='live'){r.endsAt=(r.endsAt??now())+10000;}
@@ -181,7 +189,7 @@ async function restoreRooms(){
       pool.query('SELECT * FROM auction_players WHERE room_code=$1 ORDER BY name',[row.code])
     ]);
     const r={code:row.code,name:row.name,host:row.host,purse:Number(row.purse),bidIncrement:Number(row.bid_increment),timerSeconds:row.timer_seconds,
-      status:row.status,teams:new Map(teams.rows.map(t=>[t.name,{name:t.name,purse:Number(t.purse),roster:t.roster,isHost:t.name===row.host}])),
+      status:row.status,hostTokenHash:row.host_token_hash,teams:new Map(teams.rows.map(t=>[t.name,{name:t.name,purse:Number(t.purse),roster:t.roster,isHost:t.name===row.host,tokenHash:t.token_hash}])),
       players:players.rows.map(p=>({id:p.player_id,name:p.name,role:p.role,basePrice:Number(p.base_price),status:p.status,soldTo:p.sold_to,soldPrice:p.sold_price===null?null:Number(p.sold_price)})),
       currentPlayerId:row.current_player_id,currentBid:Number(row.current_bid),leadingTeam:row.leading_team,endsAt:row.ends_at===null?null:Number(row.ends_at),pausedRemaining:row.paused_remaining===null?null:Number(row.paused_remaining)};
     rooms.set(r.code,r);
