@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "import:ipl": "node scripts/import-ipl.js"
   },
   "dependencies": {
     "@fastify/cors": "^10.0.2",
@@ -14,6 +15,7 @@
     "pg": "^8.13.1",
     "socket.io": "^4.8.1",
     "redis": "^4.7.0",
-    "@socket.io/redis-adapter": "^8.3.0"
+    "@socket.io/redis-adapter": "^8.3.0",
+    "yauzl": "^3.2.0"
   }
 }
