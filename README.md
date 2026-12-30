@@ -58,12 +58,12 @@ Do not use this build for paid or other high-stakes auctions until the security,
 
 ### Player catalogue data source plan
 
-The intended historical IPL match/player source is [Cricsheet](https://cricsheet.org/matches/). Its JSON/YAML/CSV data is published under the Open Data Commons Attribution License (ODC-By); Boundary must preserve Cricsheet attribution and comply with that licence when redistributing a derived player catalogue. The ingestion job and season-specific catalogue import are not yet complete. Player names and season participation should be derived from match line-ups, while role, nationality, auction price and retention status require separate verified sources rather than guesswork.
+The historical IPL and men's T20 International match/player source is [Cricsheet](https://cricsheet.org/matches/). Its JSON/YAML/CSV data is published under the Open Data Commons Attribution License (ODC-By); Boundary must preserve Cricsheet attribution and comply with that licence when redistributing a derived player catalogue. The ingestion job and season-specific catalogue import are not yet complete. Player names and season participation should be derived from match line-ups, while role, nationality, auction price and retention status require separate verified sources rather than guesswork.
 
 
 ### IPL catalogue import
 
-The Railway project includes a one-off cron service named `boundary-ipl-importer` that runs `npm run import:ipl -w @boundary/api`. It downloads Cricsheet's IPL JSON archive, extracts season/team/player participation and basic batting/bowling activity, and upserts the derived catalogue into PostgreSQL. The importer deliberately does not invent auction prices or wicketkeeper labels; those require additional sources and review. The catalogue endpoints are `GET /api/catalog/seasons` and `GET /api/catalog/players?season=2024&search=Kohli`.
+The Railway project includes a one-off cron service named `boundary-ipl-importer` that runs `npm run import:ipl -w @boundary/api`. It downloads Cricsheet's IPL and men's T20 International JSON archives, extracts season/team/player participation and basic batting/bowling activity, and upserts the derived catalogue into PostgreSQL. The web player selector filters by IPL or men's T20I competition and season. The importer deliberately does not invent auction prices or wicketkeeper labels; those require additional sources and review. The catalogue endpoints are `GET /api/catalog/seasons` and `GET /api/catalog/players?season=2024&search=Kohli`.
 
 
 ### Android access
