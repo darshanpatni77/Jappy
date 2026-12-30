@@ -38,3 +38,18 @@ Requires Node.js 20+.
 - API environment variables: `PORT`, `WEB_ORIGIN`, and optionally `DATABASE_URL`.
 
 Historical IPL player data must be sourced, reviewed and imported before season-based auctions can be offered.
+
+## December 2026 implementation update
+
+The API now uses Fastify's own HTTP server (with Socket.IO attached to it), checks PostgreSQL in `/health`, restores saved rooms/teams/player state on startup, persists auction state transactionally, automatically settles an expired lot, enforces a 25-player team cap, and supports a host-triggered second round for unsold players. The web app now keeps the room-code input separate from the bidding-team selector. GitHub Actions runs API syntax validation and a production frontend build.
+
+### Still not production-complete
+
+- Host authorization is still based on the host name supplied by the client; it must be replaced with signed room credentials and participant authentication before public use.
+- Redis is provisioned but not yet integrated for distributed room state, locks, or multi-instance Socket.IO.
+- AI bidding teams and their strategy controls are not yet implemented.
+- No verified, licensed, season-by-season IPL player catalogue (2008–2026) has been imported. Player lists can currently be added manually through the room API.
+- Automated integration, concurrency, load, security, and browser end-to-end tests remain outstanding.
+- Android packaging, push notifications, and store release remain outstanding.
+
+Do not use this build for paid or other high-stakes auctions until the security, concurrency, and operational gaps above are closed.
