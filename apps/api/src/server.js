@@ -108,6 +108,8 @@ async function persistRoom(r) {
 }
 function getRoom(code) { const r=rooms.get(String(code).toUpperCase()); if(!r) throw fail('Room not found',404); return r; }
 function hostOnly(r,provided) { if(!tokenMatches(provided,r.hostTokenHash)) throw fail('Valid host room credential required',403); }
+const roomLocks=new Map();
+async function withRoomLock(code,fn){const key=String(code).toUpperCase(),previous=roomLocks.get(key)||Promise.resolve();let release;const current=new Promise(resolve=>release=resolve);roomLocks.set(key,current);await previous;try{return await fn();}finally{release();if(roomLocks.get(key)===current)roomLocks.delete(key);}}
 async function settle(r,automatic=false) {
   const p=r.players.find(x=>x.id===r.currentPlayerId); if(!p || !['live','paused'].includes(r.status)) return;
   const t=r.leadingTeam?r.teams.get(r.leadingTeam):null;
@@ -182,7 +184,7 @@ app.post('/api/rooms/:code/start',async req=>{
   const p=r.players.find(x=>x.status==='queued');r.status='live';r.currentPlayerId=p?.id??null;r.currentBid=p?.basePrice??0;r.endsAt=now()+r.timerSeconds*1000;
   await persistRoom(r);await saveEvent(r.code,'auction_started',{});emitRoom(r.code);return publicRoom(r);
 });
-app.post('/api/rooms/:code/bid',async req=>{
+app.post('/api/rooms/:code/bid',async req=>withRoomLock(req.params.code,async()=>{
   const r=getRoom(req.params.code),team=r.teams.get(String(req.body?.teamName??''));
   if(!team) throw fail('Team not found',404);
   if(!tokenMatches(req.headers['x-team-token'],team.tokenHash)) throw fail('Valid team room credential required',403);
@@ -195,12 +197,12 @@ app.post('/api/rooms/:code/bid',async req=>{
   if(team.roster.length>=25)throw fail('Squad limit of 25 players reached',409);
   r.currentBid=amount;r.leadingTeam=team.name;r.endsAt=now()+r.timerSeconds*1000;
   await persistRoom(r);await saveEvent(r.code,'bid',{team:team.name,amount});emitRoom(r.code);return publicRoom(r);
-});
-app.post('/api/rooms/:code/settle',async req=>{
+}));
+app.post('/api/rooms/:code/settle',async req=>withRoomLock(req.params.code,async()=>{
   const r=getRoom(req.params.code);hostOnly(r,req.headers['x-host-token']);if(r.status!=='live')throw fail('Auction is not live',409);
   await settle(r);return publicRoom(r);
-});
-app.post('/api/rooms/:code/reauction',async req=>{
+}));
+app.post('/api/rooms/:code/reauction',async req=>withRoomLock(req.params.code,async()=>{
   const r=getRoom(req.params.code);hostOnly(r,req.headers['x-host-token']);
   if(r.status!=='completed')throw fail('The first auction must be completed before the unsold round',409);
   const unsold=r.players.filter(p=>p.status==='unsold');
@@ -210,15 +212,15 @@ app.post('/api/rooms/:code/reauction',async req=>{
   r.endsAt=now()+r.timerSeconds*1000;r.status='live';
   await persistRoom(r);await saveEvent(r.code,'unsold_round_started',{players:unsold.length});
   emitRoom(r.code);return publicRoom(r);
-});
-app.post('/api/rooms/:code/control',async req=>{
+}));
+app.post('/api/rooms/:code/control',async req=>withRoomLock(req.params.code,async()=>{
   const r=getRoom(req.params.code);hostOnly(r,req.headers['x-host-token']);const action=req.body?.action;
   if(action==='pause'&&r.status==='live'){r.pausedRemaining=Math.max(0,(r.endsAt??now())-now());r.endsAt=null;r.status='paused';}
   else if(action==='resume'&&r.status==='paused'){r.endsAt=now()+(r.pausedRemaining??r.timerSeconds*1000);r.status='live';r.pausedRemaining=null;}
   else if(action==='extend'&&r.status==='live'){r.endsAt=(r.endsAt??now())+10000;}
   else throw fail('Control unavailable in current state',409);
   await persistRoom(r);await saveEvent(r.code,action,{});emitRoom(r.code);return publicRoom(r);
-});
+}));
 io.on('connection',socket=>socket.on('room:join',code=>{if(typeof code==='string'&&rooms.has(code.toUpperCase()))socket.join(code.toUpperCase());}));
 async function restoreRooms(){
   if(!pool)return;
@@ -252,7 +254,7 @@ async function runAiBids(r){
     if(changed){await persistRoom(r);if(bidEvent){await saveEvent(r.code,'ai_bid',bidEvent);emitRoom(r.code);}}
   }catch(error){app.log.error(error);}finally{aiBusyRooms.delete(r.code);}
 }
-const timer=setInterval(()=>{for(const r of rooms.values())if(r.status==='live'&&r.endsAt){if(now()>=r.endsAt)settle(r,true).catch(e=>app.log.error(e));else runAiBids(r);}},500);
+const timer=setInterval(()=>{for(const r of rooms.values())if(r.status==='live'&&r.endsAt){if(now()>=r.endsAt)withRoomLock(r.code,()=>settle(r,true)).catch(e=>app.log.error(e));else withRoomLock(r.code,()=>runAiBids(r)).catch(e=>app.log.error(e));}},500);
 timer.unref();
 await initDb();await restoreRooms();
 const port=Number(process.env.PORT)||4000;
