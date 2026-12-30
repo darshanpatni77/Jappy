@@ -9,6 +9,14 @@ async function request(path,{method='GET',body,hostToken,teamToken}={}){
   return data;
 }
 let room=null,hostToken=null;
+async function waitForFeatures(){
+  let health=null;
+  for(let i=0;i<60;i++){
+    try{health=await request('/health');if(health.features?.aiStrategyProfiles&&health.features?.competitionCatalog&&health.features?.roomCleanup)return health;}catch{}
+    await new Promise(resolve=>setTimeout(resolve,3000));
+  }
+  throw new Error('Production API has not rolled out the required auction features: '+JSON.stringify(health));
+}
 async function cleanup(){
   if(!room?.code||!hostToken)return;
   try{
@@ -19,6 +27,7 @@ async function cleanup(){
   }catch{}
 }
 try{
+  const health=await waitForFeatures();assert.equal(health.database,'connected');
   room=await request('/api/rooms',{method:'POST',body:{host:'Boundary CI Host',name:'Automated production smoke',purse:1000,bidIncrement:10,timerSeconds:10,aiTeams:1,aiStyle:'aggressive'}});
   hostToken=room.hostToken;
   assert.ok(room.code&&hostToken&&room.teamToken);
