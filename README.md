@@ -64,3 +64,8 @@ The intended historical IPL match/player source is [Cricsheet](https://cricsheet
 ### IPL catalogue import
 
 The Railway project includes a one-off cron service named `boundary-ipl-importer` that runs `npm run import:ipl -w @boundary/api`. It downloads Cricsheet's IPL JSON archive, extracts season/team/player participation and basic batting/bowling activity, and upserts the derived catalogue into PostgreSQL. The importer deliberately does not invent auction prices or wicketkeeper labels; those require additional sources and review. The catalogue endpoints are `GET /api/catalog/seasons` and `GET /api/catalog/players?season=2024&search=Kohli`.
+
+
+### Android access
+
+The web client is now installable as a Progressive Web App (PWA) on supported Android browsers. It caches the app shell and static assets for limited offline loading; live auctions still require an internet connection. A signed native Android APK/AAB, native push notifications and Play Store release are not included yet.
