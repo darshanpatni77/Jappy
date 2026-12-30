@@ -1,71 +1,84 @@
 # Boundary — Cricket Auction Platform
 
-Boundary is a private-room cricket auction MVP. The repository contains a React/Vite web client and a Fastify + Socket.IO API.
+Boundary is a private-room cricket auction MVP. It has a React/Vite web client and a Fastify + Socket.IO API.
 
-## Implemented in this MVP
+## Implemented
 
-- Create a private auction room with a six-character invite code.
-- Join a room with a team name; up to 10 teams per room.
-- Configure starting purse, minimum bid increment and per-bid timer when creating a room.
-- Host can add players with a name, role and base price.
-- Host can create up to nine AI teams. Bots use a transparent role-needs and purse-aware bidding cap, and submit at most one bid per player.
-- Start, pause and resume an auction; extend the live timer by 10 seconds.
-- Place bids with server-side checks for room state, team membership, minimum bid, timer and available purse.
-- Host settles each player as SOLD or UNSOLD; sold players are added to the winning team's roster and the purse is deducted.
-- Live room updates are broadcast over Socket.IO.
-- PostgreSQL persistence is enabled when DATABASE_URL is configured. Without it, the API uses in-memory room state (not durable across restarts).
+- Private rooms with 16-character random invite codes.
+- Host and team room credentials generated with cryptographically secure random tokens; only SHA-256 hashes are stored in PostgreSQL.
+- Up to 10 total teams, including human teams and up to nine AI teams.
+- Configurable starting purse, bid increment and per-bid timer.
+- Manual player entry and season/competition-filtered catalogue search.
+- Live bidding with server-side validation of team credentials, auction state, bid amount, timer, purse and 25-player squad limit.
+- Automatic settlement on timer expiry, host pause/resume, +10-second extension, SOLD/UNSOLD settlement and host-triggered unsold-player re-auction.
+- Heuristic AI teams that consider player role needs, base price, aggression profile, purse and squad limit. Each bot currently makes at most one bid attempt per player.
+- PostgreSQL room/team/player/event persistence and room restoration after API restart.
+- Redis Socket.IO adapter for cross-instance event fan-out.
+- Per-room in-process locks around joins, player setup, auction start, bidding and settlement.
+- Helmet security headers, API rate limiting and production CORS origin restriction.
+- Installable Progressive Web App (PWA) with cached app shell/static assets for limited offline loading.
+- GitHub Actions checks API/importer syntax, API integration tests, frontend build, and production API/catalogue smoke tests.
 
-## Current limitations — read before use
+## Architecture
 
-This is an early MVP, not a production-ready auction service. Authentication/host identity is currently a simple host-name check, not secure account authentication. Room state is held in process memory and is not reconstructed from PostgreSQL after a restart; multi-instance consistency is not implemented. Redis is provisioned in Railway but is not yet wired into the app. Automatic timer settlement, AI team strategy/bidding, player-history imports, historical IPL season catalogs, unsold-player second-round flow, robust idempotency, authorization hardening, and load/security testing are not yet implemented. Do not use for paid or high-stakes auctions.
+- Web: React + Vite, deployed on Vercel.
+- API: Fastify + Socket.IO, deployed on Railway.
+- Persistence: Railway PostgreSQL with a persistent volume.
+- Real-time fan-out: Railway Redis using the Socket.IO Redis adapter.
+- Catalogue ingestion: Railway cron service `boundary-ipl-importer`.
+
+Redis currently handles Socket.IO pub/sub only. Auction room state remains authoritative in the API process, and the deployment is intentionally a single API replica. The in-process room locks do not provide distributed locking across multiple API replicas.
 
 ## Local development
 
-Requires Node.js 20+.
+Requires Node.js 22+.
 
-1. Copy `.env.example` to `.env` and set unique local values.
-2. Start PostgreSQL locally (optional for in-memory development).
-3. Run `npm install` from the repository root.
-4. Run `npm run dev`.
+1. Copy `.env.example` to `.env`.
+2. Set `PORT`, `WEB_ORIGIN`, and optionally `DATABASE_URL`, `REDIS_HOST`, and `REDIS_PORT`.
+3. Start PostgreSQL locally if you want durable local state.
+4. Run `npm install` from the repository root.
+5. Run `npm run dev`.
 
 - Web client: http://localhost:5173
 - API: http://localhost:4000
-- Health check: http://localhost:4000/health
+- Health: http://localhost:4000/health
 
-## Deployment layout
+Run the API integration tests with:
 
-- Railway API service: builds from the root Dockerfile and listens on PORT (default 4000).
-- Vercel web app: root directory `apps/web`; set `VITE_API_URL` to the public Railway API URL.
-- API environment variables: `PORT`, `WEB_ORIGIN`, and optionally `DATABASE_URL`.
+```sh
+npm test -w @boundary/api
+```
 
-Historical IPL player data must be sourced, reviewed and imported before season-based auctions can be offered.
+## IPL and international T20 catalogue
 
-## December 2026 implementation update
+The importer downloads Cricsheet's IPL and men's T20 International JSON archives and derives player-season-team participation plus basic batting/bowling activity. It populates:
 
-The API now uses Fastify's own HTTP server (with Socket.IO attached to it), checks PostgreSQL in `/health`, restores saved rooms/teams/player state on startup, persists auction state transactionally, automatically settles an expired lot, enforces a 25-player team cap, and supports a host-triggered second round for unsold players. The web app now keeps the room-code input separate from the bidding-team selector. GitHub Actions runs API syntax validation and a production frontend build.
+- `GET /api/catalog/seasons?competition=IPL`
+- `GET /api/catalog/seasons?competition=T20I%20Men`
+- `GET /api/catalog/players?season=2024&competition=IPL&search=Kohli`
 
-### Still not production-complete
+The Railway cron service runs `npm run import:ipl -w @boundary/api` weekly (Sunday 00:00 UTC). It upserts the source data into PostgreSQL.
 
-- Host authorization is still based on the host name supplied by the client; it must be replaced with signed room credentials and participant authentication before public use.
-- Redis is provisioned but not yet integrated for distributed room state, locks, or multi-instance Socket.IO.
-- AI strategy is a first heuristic implementation, not a trained model; strategy tuning, fairness review and extensive simulations remain outstanding.
-- A Cricsheet IPL ingestion job and season/player search API have been added. Import execution and catalogue coverage must be verified before treating the player catalogue as complete; inferred playing roles are approximate and auction prices/retentions are not supplied by this source.
-- GitHub Actions now runs API syntax checks, API integration tests (credential enforcement, bidding, settlement, purse deduction and unsold re-auction), and a production frontend build. Concurrency, load, security penetration and browser end-to-end tests remain outstanding.
-- Android packaging, push notifications, and store release remain outstanding.
+Cricsheet data is distributed under the Open Data Commons Attribution License (ODC-By). Preserve Cricsheet attribution and comply with the licence when redistributing derived data: https://cricsheet.org/matches/ and https://opendatacommons.org/licenses/odbl/1-0/.
 
-Do not use this build for paid or other high-stakes auctions until the security, concurrency, and operational gaps above are closed.
+**Catalogue limitations:** Cricsheet records match participants, not every player registered for an auction. It does not supply auction base prices, retention status or complete auction outcomes. Roles are inferred from batting/bowling activity and are approximate; wicketkeeper labels and nationality are not sourced here. The imported international pool is men's T20I only. The catalogue should not be represented as a complete official IPL auction register.
 
+## Deployment
 
-### Player catalogue data source plan
+- Website: https://boundary-jappy4.vercel.app
+- API health: https://boundary-api-production-aaa3529c.up.railway.app/health
+- Source: https://github.com/darshanpatni77/Jappy
 
-The historical IPL and men's T20 International match/player source is [Cricsheet](https://cricsheet.org/matches/). Its JSON/YAML/CSV data is published under the Open Data Commons Attribution License (ODC-By); Boundary must preserve Cricsheet attribution and comply with that licence when redistributing a derived player catalogue. The ingestion job and season-specific catalogue import are not yet complete. Player names and season participation should be derived from match line-ups, while role, nationality, auction price and retention status require separate verified sources rather than guesswork.
+Railway API environment includes `PORT`, `WEB_ORIGIN`, PostgreSQL credential components, and Redis host/port. Vercel uses `VITE_API_URL` pointing to the Railway API.
 
+## Remaining production work
 
-### IPL catalogue import
+- Full user accounts, token recovery and stronger identity/session management.
+- Distributed room state and distributed locks before scaling beyond one API replica.
+- More advanced AI strategies, tuning and large-scale simulation.
+- Official auction registration, retention and price datasets with separate provenance/verification.
+- Women's cricket catalogue and additional formats.
+- Comprehensive load, concurrency, penetration and browser end-to-end testing.
+- Native Android APK/AAB, push notifications and Play Store release. The PWA can be installed from supported Android browsers, but it is not a native Android app.
 
-The Railway project includes a one-off cron service named `boundary-ipl-importer` that runs `npm run import:ipl -w @boundary/api`. It downloads Cricsheet's IPL and men's T20 International JSON archives, extracts season/team/player participation and basic batting/bowling activity, and upserts the derived catalogue into PostgreSQL. The web player selector filters by IPL or men's T20I competition and season. The importer deliberately does not invent auction prices or wicketkeeper labels; those require additional sources and review. The catalogue endpoints are `GET /api/catalog/seasons` and `GET /api/catalog/players?season=2024&search=Kohli`.
-
-
-### Android access
-
-The web client is now installable as a Progressive Web App (PWA) on supported Android browsers. It caches the app shell and static assets for limited offline loading; live auctions still require an internet connection. A signed native Android APK/AAB, native push notifications and Play Store release are not included yet.
+Do not use this MVP for paid or other high-stakes auctions until the remaining security, concurrency and operational work is completed.
