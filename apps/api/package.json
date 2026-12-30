@@ -2,7 +2,7 @@
   "name": "@boundary/api",
   "version": "0.1.0",
   "type": "module",
-  "scripts": { "dev": "node --watch src/server.js", "start": "node src/server.js" },
+  "scripts": { "dev": "node --watch src/server.js", "start": "node src/server.js", "test": "node --test" },
   "dependencies": {
     "@fastify/cors": "^10.0.2",
     "dotenv": "^16.4.7",
