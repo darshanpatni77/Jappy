@@ -6,13 +6,16 @@ self.addEventListener('fetch',event=>{
   const request=event.request;
   if(request.method!=='GET')return;
   const url=new URL(request.url);
-  if(url.origin!==self.location.origin)return;
-  if(url.pathname.startsWith('/api/'))return;
-  event.respondWith(caches.match(request).then(cached=>{
-    const network=fetch(request).then(response=>{
-      if(response.ok){const copy=response.clone();caches.open(CACHE_NAME).then(cache=>cache.put(request,copy));}
+  if(url.origin!==self.location.origin||url.pathname.startsWith('/api/'))return;
+  if(request.mode==='navigate'){
+    event.respondWith(fetch(request).then(response=>{
+      if(response.ok)caches.open(CACHE_NAME).then(cache=>cache.put('/',response.clone()));
       return response;
-    }).catch(()=>cached||caches.match('/'));
-    return cached||network;
-  }));
+    }).catch(()=>caches.match('/')));
+    return;
+  }
+  event.respondWith(caches.match(request).then(cached=>cached||fetch(request).then(response=>{
+    if(response.ok)caches.open(CACHE_NAME).then(cache=>cache.put(request,response.clone()));
+    return response;
+  })));
 });
