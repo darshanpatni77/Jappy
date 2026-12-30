@@ -170,8 +170,8 @@ async function restoreRooms(){
       status:row.status,teams:new Map(teams.rows.map(t=>[t.name,{name:t.name,purse:Number(t.purse),roster:t.roster,isHost:t.name===row.host}])),
       players:players.rows.map(p=>({id:p.player_id,name:p.name,role:p.role,basePrice:Number(p.base_price),status:p.status,soldTo:p.sold_to,soldPrice:p.sold_price===null?null:Number(p.sold_price)})),
       currentPlayerId:row.current_player_id,currentBid:Number(row.current_bid),leadingTeam:row.leading_team,endsAt:row.ends_at===null?null:Number(row.ends_at),pausedRemaining:row.paused_remaining===null?null:Number(row.paused_remaining)};
-    if(r.status==='live'&&r.endsAt&&r.endsAt<now()) await settle(r,true);
     rooms.set(r.code,r);
+    if(r.status==='live'&&r.endsAt&&r.endsAt<now()) await settle(r,true);
   }
 }
 const timer=setInterval(()=>{for(const r of rooms.values())if(r.status==='live'&&r.endsAt&&now()>=r.endsAt)settle(r,true).catch(e=>app.log.error(e));},500);
