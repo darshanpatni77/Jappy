@@ -58,3 +58,26 @@ test('room credentials protect host/team actions and auction flow settles correc
   assert.equal(secondRound.status,'live');
   assert.equal(secondRound.currentPlayer.name,'Player B');
 });
+
+test('configured AI team evaluates player need and places an automatic bid', async (t) => {
+  const port = 43128;
+  const env = { ...process.env, PORT: String(port), WEB_ORIGIN: '*' };
+  for (const key of ['DATABASE_URL','DATABASE_USER','DATABASE_PASSWORD','DATABASE_HOST','DATABASE_NAME','DATABASE_PORT','DATABASE_SSL','REDIS_HOST']) delete env[key];
+  const child = spawn(process.execPath, ['src/server.js'], { cwd: new URL('..', import.meta.url), env, stdio: 'ignore' });
+  const base = 'http://127.0.0.1:' + port;
+  t.after(() => child.kill('SIGTERM'));
+  let ready = false;
+  for (let i=0;i<60;i++) { try { const r=await fetch(base+'/health'); if(r.ok){ready=true;break;} } catch {} await new Promise(resolve=>setTimeout(resolve,250)); }
+  assert.equal(ready,true);
+  const create=await fetch(base+'/api/rooms',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({host:'Host',aiTeams:1,purse:1000,timerSeconds:10})});
+  assert.equal(create.status,201);const room=await create.json();
+  assert.equal(room.teams.filter(x=>x.isAI).length,1);
+  const add=await fetch(base+'/api/rooms/'+room.code+'/players',{method:'POST',headers:{'content-type':'application/json','x-host-token':room.hostToken},body:JSON.stringify({players:[{name:'AI Test Batter',role:'Batter',basePrice:20}]})});
+  assert.equal(add.status,201);
+  const start=await fetch(base+'/api/rooms/'+room.code+'/start',{method:'POST',headers:{'content-type':'application/json','x-host-token':room.hostToken},body:'{}'});
+  assert.equal(start.status,200);
+  let updated;
+  for(let i=0;i<20;i++){await new Promise(resolve=>setTimeout(resolve,150));const r=await fetch(base+'/api/rooms/'+room.code);updated=await r.json();if(updated.leadingTeam==='AI Team 1')break;}
+  assert.equal(updated.leadingTeam,'AI Team 1');
+  assert.equal(updated.currentBid,20);
+});
