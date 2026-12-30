@@ -156,9 +156,9 @@ app.get('/api/rooms/:code', async req=>publicRoom(getRoom(req.params.code)));
 app.post('/api/rooms', async (req,reply) => {
   const b=req.body??{},host=String(b.host??'').trim(),name=String(b.name??'Boundary Auction').trim();
   if(!host) throw fail('Host name is required');
-  const purse=Math.min(100000000,Math.max(100,Number(b.purse)||10000));
-  const bidIncrement=Math.min(1000000,Math.max(1,Number(b.bidIncrement)||10));
-  const timerSeconds=Math.min(120,Math.max(10,Number(b.timerSeconds)||20));
+  const purse=Math.min(100000000,Math.max(100,Math.round(Number(b.purse)||10000)));
+  const bidIncrement=Math.min(1000000,Math.max(1,Math.round(Number(b.bidIncrement)||10)));
+  const timerSeconds=Math.min(120,Math.max(10,Math.round(Number(b.timerSeconds)||20)));
   let code=roomCode(); while(rooms.has(code)) code=roomCode();
   const hostToken=makeToken(),teamToken=makeToken();
   const aiCount=Math.min(9,Math.max(0,Math.floor(Number(b.aiTeams)||0)));
@@ -181,7 +181,7 @@ app.post('/api/rooms/:code/players',async(req,reply)=>{
   for(const p of list.filter(Boolean)){
     const name=String(p.name??'').trim();if(!name)throw fail('Player name is required');
     const id=String(p.id??randomBytes(5).toString('hex'));if(r.players.some(x=>x.id===id))continue;
-    r.players.push({id,name,role:String(p.role??'All-rounder'),basePrice:Math.max(1,Number(p.basePrice)||20),status:'queued',soldTo:null,soldPrice:null});
+    r.players.push({id,name,role:String(p.role??'All-rounder'),basePrice:Math.max(1,Math.round(Number(p.basePrice)||20)),status:'queued',soldTo:null,soldPrice:null});
   }
   await persistRoom(r);emitRoom(r.code);reply.code(201);return publicRoom(r);
 });
