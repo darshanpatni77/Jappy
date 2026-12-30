@@ -31,3 +31,5 @@ jobs:
           node -e "const h=require('./health.json'); if(!h.ok || h.database!=='connected') process.exit(1)"
           curl --fail --silent --show-error --retry 5 --retry-delay 2 "$API_BASE/api/catalog/seasons" -o seasons.json
           node -e "const s=require('./seasons.json'); if(!Array.isArray(s.seasons) || s.seasons.length<10) process.exit(1); console.log('Imported IPL seasons:',s.seasons.map(x=>x.season).join(', '))"
+          curl --fail --silent --show-error --retry 5 --retry-delay 2 "$API_BASE/api/catalog/seasons?competition=T20I%20Men" -o t20i-seasons.json
+          node -e "const s=require('./t20i-seasons.json'); if(s.competition!=='T20I Men' || !Array.isArray(s.seasons) || s.seasons.length<5) process.exit(1); console.log('Imported T20I seasons:',s.seasons.map(x=>x.season).join(', '))"
