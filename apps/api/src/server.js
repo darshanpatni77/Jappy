@@ -8,8 +8,11 @@ import { randomBytes } from 'node:crypto';
 const app = Fastify({ logger: true, bodyLimit: 1024 * 1024 });
 await app.register(cors, { origin: process.env.WEB_ORIGIN?.split(',') ?? true });
 const io = new SocketServer(app.server, { cors: { origin: process.env.WEB_ORIGIN?.split(',') ?? '*' } });
-const pool = process.env.DATABASE_URL ? new pg.Pool({
-  connectionString: process.env.DATABASE_URL,
+const databaseUrl = process.env.DATABASE_USER && process.env.DATABASE_PASSWORD && process.env.DATABASE_HOST && process.env.DATABASE_NAME
+  ? (() => { const u = new URL('postgresql://localhost'); u.username = process.env.DATABASE_USER; u.password = process.env.DATABASE_PASSWORD; u.hostname = process.env.DATABASE_HOST; u.port = process.env.DATABASE_PORT || '5432'; u.pathname = '/' + process.env.DATABASE_NAME; return u.toString(); })()
+  : process.env.DATABASE_URL;
+const pool = databaseUrl ? new pg.Pool({
+  connectionString: databaseUrl,
   ssl: process.env.PGSSLMODE === 'disable' ? false : (process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : undefined),
   max: 10, idleTimeoutMillis: 30000, connectionTimeoutMillis: 10000
 }) : null;
