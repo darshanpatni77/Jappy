@@ -1,30 +1,40 @@
 # Boundary — Cricket Auction Platform
 
-A responsive web application and multi-instance-ready API foundation for private IPL and international cricket auctions.
+Boundary is a private-room cricket auction MVP. The repository contains a React/Vite web client and a Fastify + Socket.IO API.
 
-## Current implementation
-- Email/password authentication with bcrypt hashing and signed JWTs.
-- Private invite-code rooms, host/team membership, up to 10 human/bot teams.
-- Live auction state over Socket.IO, backed by PostgreSQL and Redis.
-- Host controls for start, pause, resume, settle, and manual +10-second timer extension.
-- Bid validation, team purse checks, idempotency keys, persisted auction events and purchase records.
-- BullMQ timer and bot-bidding workers with timer reconciliation.
-- Responsive React/Vite frontend and PWA assets.
+## Implemented in this MVP
 
-## Important limitations
-This is a working foundation, not a production-ready or load-tested service. Historical IPL/international player data import, the full unsold second-round workflow, robust AI roster strategy, and production hardening/testing remain incomplete. The bot logic is heuristic, not machine learning. Do not use this deployment for paid or high-stakes auctions until the security, concurrency, recovery, and load-test gaps are closed.
+- Create a private auction room with a six-character invite code.
+- Join a room with a team name; up to 10 teams per room.
+- Configure starting purse, minimum bid increment and per-bid timer when creating a room.
+- Host can add players with a name, role and base price.
+- Start, pause and resume an auction; extend the live timer by 10 seconds.
+- Place bids with server-side checks for room state, team membership, minimum bid, timer and available purse.
+- Host settles each player as SOLD or UNSOLD; sold players are added to the winning team's roster and the purse is deducted.
+- Live room updates are broadcast over Socket.IO.
+- PostgreSQL persistence is enabled when DATABASE_URL is configured. Without it, the API uses in-memory room state (not durable across restarts).
 
-## Local setup
-Requires Node.js 20+, npm, Docker and Docker Compose.
+## Current limitations — read before use
 
-1. Copy `.env.example` to `.env`; replace all sample secrets with unique random values.
-2. Start dependencies: `docker compose up -d postgres redis`.
-3. Install packages: `npm install`.
-4. Generate Prisma client and create local schema: `npm run db:generate && npm run db:push`.
-5. Start both apps: `npm run dev`.
+This is an early MVP, not a production-ready auction service. Authentication/host identity is currently a simple host-name check, not secure account authentication. Room state is held in process memory and is not reconstructed from PostgreSQL after a restart; multi-instance consistency is not implemented. Redis is provisioned in Railway but is not yet wired into the app. Automatic timer settlement, AI team strategy/bidding, player-history imports, historical IPL season catalogs, unsold-player second-round flow, robust idempotency, authorization hardening, and load/security testing are not yet implemented. Do not use for paid or high-stakes auctions.
 
-Web: http://localhost:5173  
-API: http://localhost:4000  
-Health: http://localhost:4000/health
+## Local development
 
-For production, use managed PostgreSQL and Redis, set `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `WEB_ORIGIN`, and `PORT` in the API service, and configure the frontend's `VITE_API_URL` at build time. Use reviewed Prisma migrations rather than `db push` in production.
+Requires Node.js 20+.
+
+1. Copy `.env.example` to `.env` and set unique local values.
+2. Start PostgreSQL locally (optional for in-memory development).
+3. Run `npm install` from the repository root.
+4. Run `npm run dev`.
+
+- Web client: http://localhost:5173
+- API: http://localhost:4000
+- Health check: http://localhost:4000/health
+
+## Deployment layout
+
+- Railway API service: builds from the root Dockerfile and listens on PORT (default 4000).
+- Vercel web app: root directory `apps/web`; set `VITE_API_URL` to the public Railway API URL.
+- API environment variables: `PORT`, `WEB_ORIGIN`, and optionally `DATABASE_URL`.
+
+Historical IPL player data must be sourced, reviewed and imported before season-based auctions can be offered.
