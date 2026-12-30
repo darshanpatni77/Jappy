@@ -3,11 +3,29 @@ import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import pg from 'pg';
 import { Server as SocketServer } from 'socket.io';
+import { createAdapter } from '@socket.io/redis-adapter';
+import { createClient } from 'redis';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 
 const app = Fastify({ logger: true, bodyLimit: 1024 * 1024 });
 await app.register(cors, { origin: process.env.WEB_ORIGIN?.split(',') ?? true });
 const io = new SocketServer(app.server, { cors: { origin: process.env.WEB_ORIGIN?.split(',') ?? '*' } });
+let redisPub = null, redisSub = null;
+if (process.env.REDIS_HOST) {
+  try {
+    redisPub = createClient({ url: `redis://${process.env.REDIS_HOST}:${process.env.REDIS_PORT || 6379}` });
+    redisSub = redisPub.duplicate();
+    redisPub.on('error', error => app.log.error({ error }, 'Redis publisher error'));
+    redisSub.on('error', error => app.log.error({ error }, 'Redis subscriber error'));
+    await Promise.all([redisPub.connect(), redisSub.connect()]);
+    io.adapter(createAdapter(redisPub, redisSub));
+    app.log.info('Redis Socket.IO adapter connected');
+  } catch (error) {
+    app.log.error({ error }, 'Redis adapter unavailable; using single-instance Socket.IO');
+    await Promise.all([redisPub?.isOpen ? redisPub.quit() : Promise.resolve(), redisSub?.isOpen ? redisSub.quit() : Promise.resolve()]);
+    redisPub = redisSub = null;
+  }
+}
 const databaseUrl = process.env.DATABASE_USER && process.env.DATABASE_PASSWORD && process.env.DATABASE_HOST && process.env.DATABASE_NAME
   ? (() => { const u = new URL('postgresql://localhost'); u.username = process.env.DATABASE_USER; u.password = process.env.DATABASE_PASSWORD; u.hostname = process.env.DATABASE_HOST; u.port = process.env.DATABASE_PORT || '5432'; u.pathname = '/' + process.env.DATABASE_NAME; return u.toString(); })()
   : process.env.DATABASE_URL;
@@ -202,5 +220,5 @@ await initDb();await restoreRooms();
 const port=Number(process.env.PORT)||4000;
 await app.listen({port,host:'0.0.0.0'});
 app.log.info({port,rooms:rooms.size},'Boundary API ready');
-const shutdown=async()=>{clearInterval(timer);await io.close();await app.close();if(pool)await pool.end();process.exit(0);};
+const shutdown=async()=>{clearInterval(timer);await io.close();await app.close();if(redisPub?.isOpen)await redisPub.quit();if(redisSub?.isOpen)await redisSub.quit();if(pool)await pool.end();process.exit(0);};
 process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);
