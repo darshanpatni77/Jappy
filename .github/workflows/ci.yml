@@ -29,8 +29,14 @@ jobs:
         run: |
           curl --fail --silent --show-error --retry 10 --retry-delay 3 --retry-connrefused "$API_BASE/health" -o health.json
           node -e "const h=require('./health.json'); if(!h.ok || h.database!=='connected') process.exit(1)"
-          curl --fail --silent --show-error --retry 5 --retry-delay 2 "$API_BASE/api/catalog/seasons" -o seasons.json
-          node -e "const s=require('./seasons.json'); if(!Array.isArray(s.seasons) || s.seasons.length<10 || !s.seasons.some(x=>x.season===2010) || !s.seasons.some(x=>x.season===2020)) process.exit(1); console.log('Imported IPL seasons:',s.seasons.map(x=>x.season).join(', '))"
+          for attempt in {1..30}; do
+            if curl --fail --silent --show-error --max-time 15 "$API_BASE/api/catalog/seasons?competition=IPL" -o seasons.json 2>/dev/null && node -e "const s=require('./seasons.json'); process.exit(Array.isArray(s.seasons) && s.seasons.some(x=>x.season===2010) && s.seasons.some(x=>x.season===2020) ? 0 : 1)"; then
+              break
+            fi
+            echo "Waiting for refreshed IPL catalogue (attempt $attempt)…"
+            sleep 10
+          done
+          node -e "const s=require('./seasons.json'); if(s.competition!=='IPL' || !Array.isArray(s.seasons) || s.seasons.length<10 || !s.seasons.some(x=>x.season===2010) || !s.seasons.some(x=>x.season===2020)) process.exit(1); console.log('Imported IPL seasons:',s.seasons.map(x=>x.season).join(', '))"
           curl --fail --silent --show-error --retry 5 --retry-delay 2 "$API_BASE/api/catalog/seasons?competition=T20I%20Men" -o t20i-seasons.json
           node -e "const s=require('./t20i-seasons.json'); if(s.competition!=='T20I Men' || !Array.isArray(s.seasons) || s.seasons.length<5) process.exit(1); console.log('Imported T20I seasons:',s.seasons.map(x=>x.season).join(', '))"
       - name: Run production auction end-to-end smoke test
