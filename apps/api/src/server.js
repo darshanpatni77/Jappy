@@ -128,6 +128,21 @@ app.get('/health', async (_req,reply) => {
   if(pool) { try { await pool.query('SELECT 1'); database='connected'; } catch { database='disconnected'; reply.code(503); } }
   return {ok:database!=='disconnected',service:'boundary-api',database,timestamp:new Date().toISOString()};
 });
+app.get('/api/catalog/seasons',async()=>{
+  if(!pool)throw fail('Player catalogue requires the database',503);
+  const {rows}=await pool.query('SELECT season,COUNT(DISTINCT player_id)::int AS players FROM player_seasons GROUP BY season ORDER BY season');
+  return {seasons:rows};
+});
+app.get('/api/catalog/players',async req=>{
+  if(!pool)throw fail('Player catalogue requires the database',503);
+  const season=Number(req.query.season),search=String(req.query.search??'').trim().slice(0,80);
+  if(!Number.isInteger(season)||season<2008||season>2026)throw fail('A valid season from 2008 to 2026 is required');
+  const {rows}=await pool.query(`SELECT pc.player_id,pc.display_name,pc.inferred_role,ps.team,ps.appearances,ps.batting_matches,ps.bowling_matches
+    FROM player_seasons ps JOIN player_catalog pc USING(player_id)
+    WHERE ps.season=$1 AND ($2='' OR pc.display_name ILIKE '%'||$2||'%')
+    ORDER BY pc.display_name LIMIT 200`,[season,search]);
+  return {season,players:rows};
+});
 app.get('/api/rooms/:code', async req=>publicRoom(getRoom(req.params.code)));
 app.post('/api/rooms', async (req,reply) => {
   const b=req.body??{},host=String(b.host??'').trim(),name=String(b.name??'Boundary Auction').trim();
