@@ -162,9 +162,13 @@ app.post('/api/rooms', async (req,reply) => {
   let code=roomCode(); while(rooms.has(code)) code=roomCode();
   const hostToken=makeToken(),teamToken=makeToken();
   const aiCount=Math.min(9,Math.max(0,Math.floor(Number(b.aiTeams)||0)));
+  const aiStyle=String(b.aiStyle??'mixed');
+  if(!['mixed','conservative','balanced','aggressive'].includes(aiStyle))throw fail('Unsupported AI strategy');
+  const aggressionProfiles={mixed:[0.45,0.7,0.9],conservative:[0.25],balanced:[0.55],aggressive:[0.9]};
+  const profile=aggressionProfiles[aiStyle];
   const r={code,name,host,purse,bidIncrement,timerSeconds,status:'waiting',teams:new Map(),players:[],currentPlayerId:null,currentBid:0,leadingTeam:null,endsAt:null,pausedRemaining:null,hostTokenHash:hashToken(hostToken)};
   r.teams.set(host,{name:host,purse,roster:[],isHost:true,tokenHash:hashToken(teamToken),isAI:false});
-  for(let i=0;i<aiCount;i++){const aggression=[0.45,0.7,0.9][i%3];const aiName='AI Team '+(i+1);r.teams.set(aiName,{name:aiName,purse,roster:[],isHost:false,isAI:true,strategy:{style:aggression>0.8?'aggressive':aggression<0.5?'conservative':'balanced',aggression},aiBidPlayerId:null,tokenHash:null});}
+  for(let i=0;i<aiCount;i++){const aggression=profile[i%profile.length];const aiName='AI Team '+(i+1);r.teams.set(aiName,{name:aiName,purse,roster:[],isHost:false,isAI:true,strategy:{style:aiStyle==='mixed'?(aggression>0.8?'aggressive':aggression<0.5?'conservative':'balanced'):aiStyle,aggression},aiBidPlayerId:null,tokenHash:null});}
   rooms.set(code,r);
   await persistRoom(r);await saveEvent(code,'room_created',{host,name});reply.code(201);return {...publicRoom(r),hostToken,teamToken};
 });
