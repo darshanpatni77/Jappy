@@ -17,6 +17,8 @@ jobs:
       - run: npm install
       - name: Validate API syntax
         run: node --check apps/api/src/server.js
+      - name: Validate IPL importer syntax
+        run: node --check apps/api/scripts/import-ipl.js
       - name: Run API integration tests
         run: npm test -w @boundary/api
       - name: Build frontend
