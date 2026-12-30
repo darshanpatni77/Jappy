@@ -5,6 +5,7 @@ import pg from 'pg';
 import { Server as SocketServer } from 'socket.io';
 import { createAdapter } from '@socket.io/redis-adapter';
 import { createClient } from 'redis';
+import { chooseAiBid } from './ai-strategy.js';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 
 const app = Fastify({ logger: true, bodyLimit: 1024 * 1024 });
@@ -58,10 +59,13 @@ async function initDb() {
     ALTER TABLE auction_rooms ADD COLUMN IF NOT EXISTS host_token_hash TEXT;
     CREATE TABLE IF NOT EXISTS auction_teams (
       room_code TEXT REFERENCES auction_rooms(code) ON DELETE CASCADE,
-      name TEXT NOT NULL, purse BIGINT NOT NULL, roster JSONB NOT NULL DEFAULT '[]', token_hash TEXT,
+      name TEXT NOT NULL, purse BIGINT NOT NULL, roster JSONB NOT NULL DEFAULT '[]', token_hash TEXT, is_ai BOOLEAN NOT NULL DEFAULT FALSE, strategy JSONB NOT NULL DEFAULT '{}', ai_bid_player_id TEXT,
       PRIMARY KEY(room_code, name)
     );
     ALTER TABLE auction_teams ADD COLUMN IF NOT EXISTS token_hash TEXT;
+    ALTER TABLE auction_teams ADD COLUMN IF NOT EXISTS is_ai BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE auction_teams ADD COLUMN IF NOT EXISTS strategy JSONB NOT NULL DEFAULT '{}';
+    ALTER TABLE auction_teams ADD COLUMN IF NOT EXISTS ai_bid_player_id TEXT;
     CREATE TABLE IF NOT EXISTS auction_players (
       room_code TEXT REFERENCES auction_rooms(code) ON DELETE CASCADE,
       player_id TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL,
@@ -94,8 +98,8 @@ async function persistRoom(r) {
       ON CONFLICT(code) DO UPDATE SET status=EXCLUDED.status,current_player_id=EXCLUDED.current_player_id,
       current_bid=EXCLUDED.current_bid,leading_team=EXCLUDED.leading_team,ends_at=EXCLUDED.ends_at,paused_remaining=EXCLUDED.paused_remaining`,
       [r.code,r.name,r.host,r.purse,r.bidIncrement,r.timerSeconds,r.status,r.currentPlayerId,r.currentBid,r.leadingTeam,r.endsAt,r.pausedRemaining,r.hostTokenHash]);
-    for (const t of r.teams.values()) await c.query(`INSERT INTO auction_teams(room_code,name,purse,roster,token_hash) VALUES($1,$2,$3,$4,$5)
-      ON CONFLICT(room_code,name) DO UPDATE SET purse=EXCLUDED.purse,roster=EXCLUDED.roster,token_hash=COALESCE(EXCLUDED.token_hash,auction_teams.token_hash)`,[r.code,t.name,t.purse,JSON.stringify(t.roster),t.tokenHash]);
+    for (const t of r.teams.values()) await c.query(`INSERT INTO auction_teams(room_code,name,purse,roster,token_hash,is_ai,strategy,ai_bid_player_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+      ON CONFLICT(room_code,name) DO UPDATE SET purse=EXCLUDED.purse,roster=EXCLUDED.roster,token_hash=COALESCE(EXCLUDED.token_hash,auction_teams.token_hash),is_ai=EXCLUDED.is_ai,strategy=EXCLUDED.strategy,ai_bid_player_id=EXCLUDED.ai_bid_player_id`,[r.code,t.name,t.purse,JSON.stringify(t.roster),t.tokenHash,t.isAI??false,JSON.stringify(t.strategy??{}),t.aiBidPlayerId??null]);
     for (const p of r.players) await c.query(`INSERT INTO auction_players(room_code,player_id,name,role,base_price,status,sold_to,sold_price)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(room_code,player_id) DO UPDATE SET status=EXCLUDED.status,sold_to=EXCLUDED.sold_to,sold_price=EXCLUDED.sold_price`,
       [r.code,p.id,p.name,p.role,p.basePrice,p.status,p.soldTo,p.soldPrice]);
@@ -133,15 +137,18 @@ app.post('/api/rooms', async (req,reply) => {
   const timerSeconds=Math.min(120,Math.max(10,Number(b.timerSeconds)||20));
   let code=roomCode(); while(rooms.has(code)) code=roomCode();
   const hostToken=makeToken(),teamToken=makeToken();
+  const aiCount=Math.min(9,Math.max(0,Math.floor(Number(b.aiTeams)||0)));
   const r={code,name,host,purse,bidIncrement,timerSeconds,status:'waiting',teams:new Map(),players:[],currentPlayerId:null,currentBid:0,leadingTeam:null,endsAt:null,pausedRemaining:null,hostTokenHash:hashToken(hostToken)};
-  r.teams.set(host,{name:host,purse,roster:[],isHost:true,tokenHash:hashToken(teamToken)});rooms.set(code,r);
+  r.teams.set(host,{name:host,purse,roster:[],isHost:true,tokenHash:hashToken(teamToken),isAI:false});
+  for(let i=0;i<aiCount;i++){const aggression=[0.45,0.7,0.9][i%3];const aiName='AI Team '+(i+1);r.teams.set(aiName,{name:aiName,purse,roster:[],isHost:false,isAI:true,strategy:{style:aggression>0.8?'aggressive':aggression<0.5?'conservative':'balanced',aggression},aiBidPlayerId:null,tokenHash:null});}
+  rooms.set(code,r);
   await persistRoom(r);await saveEvent(code,'room_created',{host,name});reply.code(201);return {...publicRoom(r),hostToken,teamToken};
 });
 app.post('/api/rooms/:code/join',async(req,reply)=>{
   const r=getRoom(req.params.code),name=String(req.body?.teamName??'').trim();
   if(!name)throw fail('Team name is required');if(r.teams.has(name))throw fail('Team name already exists',409);
   if(r.teams.size>=10)throw fail('Room is full (10 teams maximum)',409);if(r.status!=='waiting')throw fail('Auction already started',409);
-  const teamToken=makeToken();r.teams.set(name,{name,purse:r.purse,roster:[],isHost:false,tokenHash:hashToken(teamToken)});await persistRoom(r);emitRoom(r.code);return {...publicRoom(r),teamToken};
+  const teamToken=makeToken();r.teams.set(name,{name,purse:r.purse,roster:[],isHost:false,isAI:false,tokenHash:hashToken(teamToken)});await persistRoom(r);emitRoom(r.code);return {...publicRoom(r),teamToken};
 });
 app.post('/api/rooms/:code/players',async(req,reply)=>{
   const r=getRoom(req.params.code);hostOnly(r,req.headers['x-host-token']);if(r.status!=='waiting')throw fail('Players can only be added before the auction',409);
@@ -207,14 +214,29 @@ async function restoreRooms(){
       pool.query('SELECT * FROM auction_players WHERE room_code=$1 ORDER BY name',[row.code])
     ]);
     const r={code:row.code,name:row.name,host:row.host,purse:Number(row.purse),bidIncrement:Number(row.bid_increment),timerSeconds:row.timer_seconds,
-      status:row.status,hostTokenHash:row.host_token_hash,teams:new Map(teams.rows.map(t=>[t.name,{name:t.name,purse:Number(t.purse),roster:t.roster,isHost:t.name===row.host,tokenHash:t.token_hash}])),
+      status:row.status,hostTokenHash:row.host_token_hash,teams:new Map(teams.rows.map(t=>[t.name,{name:t.name,purse:Number(t.purse),roster:t.roster,isHost:t.name===row.host,isAI:t.is_ai,strategy:t.strategy??{},aiBidPlayerId:t.ai_bid_player_id,tokenHash:t.token_hash}])),
       players:players.rows.map(p=>({id:p.player_id,name:p.name,role:p.role,basePrice:Number(p.base_price),status:p.status,soldTo:p.sold_to,soldPrice:p.sold_price===null?null:Number(p.sold_price)})),
       currentPlayerId:row.current_player_id,currentBid:Number(row.current_bid),leadingTeam:row.leading_team,endsAt:row.ends_at===null?null:Number(row.ends_at),pausedRemaining:row.paused_remaining===null?null:Number(row.paused_remaining)};
     rooms.set(r.code,r);
     if(r.status==='live'&&r.endsAt&&r.endsAt<now()) await settle(r,true);
   }
 }
-const timer=setInterval(()=>{for(const r of rooms.values())if(r.status==='live'&&r.endsAt&&now()>=r.endsAt)settle(r,true).catch(e=>app.log.error(e));},500);
+const aiBusyRooms=new Set();
+async function runAiBids(r){
+  if(r.status!=='live'||!r.currentPlayerId||aiBusyRooms.has(r.code))return;
+  aiBusyRooms.add(r.code);
+  try{
+    const player=r.players.find(p=>p.id===r.currentPlayerId);if(!player)return;
+    for(const team of r.teams.values()){
+      if(!team.isAI||team.aiBidPlayerId===player.id||team.name===r.leadingTeam)continue;
+      const decision=chooseAiBid({team,player,currentBid:r.currentBid,bidIncrement:r.bidIncrement,leadingTeam:r.leadingTeam});
+      team.aiBidPlayerId=player.id;
+      if(decision){r.currentBid=decision.amount;r.leadingTeam=team.name;r.endsAt=now()+r.timerSeconds*1000;await persistRoom(r);await saveEvent(r.code,'ai_bid',{team:team.name,amount:decision.amount,cap:decision.cap,roleNeed:decision.roleNeed});emitRoom(r.code);break;}
+    }
+    await persistRoom(r);
+  }catch(error){app.log.error(error);}finally{aiBusyRooms.delete(r.code);}
+}
+const timer=setInterval(()=>{for(const r of rooms.values())if(r.status==='live'&&r.endsAt){if(now()>=r.endsAt)settle(r,true).catch(e=>app.log.error(e));else runAiBids(r);}},500);
 timer.unref();
 await initDb();await restoreRooms();
 const port=Number(process.env.PORT)||4000;
