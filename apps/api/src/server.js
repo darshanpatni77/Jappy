@@ -3,15 +3,20 @@ import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import pg from 'pg';
 import { Server as SocketServer } from 'socket.io';
-import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 
-const app = Fastify({ logger: true });
+const app = Fastify({ logger: true, bodyLimit: 1024 * 1024 });
 await app.register(cors, { origin: process.env.WEB_ORIGIN?.split(',') ?? true });
-const httpServer = createServer((req, res) => app.server.emit('request', req, res));
-const io = new SocketServer(httpServer, { cors: { origin: process.env.WEB_ORIGIN?.split(',') ?? '*' } });
-const pool = process.env.DATABASE_URL ? new pg.Pool({ connectionString: process.env.DATABASE_URL, ssl: process.env.DATABASE_URL.includes('localhost') ? false : { rejectUnauthorized: false } }) : null;
+const io = new SocketServer(app.server, { cors: { origin: process.env.WEB_ORIGIN?.split(',') ?? '*' } });
+const pool = process.env.DATABASE_URL ? new pg.Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: process.env.PGSSLMODE === 'disable' ? false : (process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : undefined),
+  max: 10, idleTimeoutMillis: 30000, connectionTimeoutMillis: 10000
+}) : null;
 const rooms = new Map();
+const now = () => Date.now();
+const roomCode = () => randomBytes(3).toString('hex').toUpperCase();
+const fail = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
 
 async function initDb() {
   if (!pool) return;
@@ -21,6 +26,11 @@ async function initDb() {
       purse BIGINT NOT NULL, bid_increment BIGINT NOT NULL, timer_seconds INT NOT NULL,
       status TEXT NOT NULL DEFAULT 'waiting', created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    ALTER TABLE auction_rooms ADD COLUMN IF NOT EXISTS current_player_id TEXT;
+    ALTER TABLE auction_rooms ADD COLUMN IF NOT EXISTS current_bid BIGINT NOT NULL DEFAULT 0;
+    ALTER TABLE auction_rooms ADD COLUMN IF NOT EXISTS leading_team TEXT;
+    ALTER TABLE auction_rooms ADD COLUMN IF NOT EXISTS ends_at BIGINT;
+    ALTER TABLE auction_rooms ADD COLUMN IF NOT EXISTS paused_remaining BIGINT;
     CREATE TABLE IF NOT EXISTS auction_teams (
       room_code TEXT REFERENCES auction_rooms(code) ON DELETE CASCADE,
       name TEXT NOT NULL, purse BIGINT NOT NULL, roster JSONB NOT NULL DEFAULT '[]',
@@ -38,90 +48,137 @@ async function initDb() {
     );
   `);
 }
-const emitRoom = (code, type, payload) => { io.to(code).emit(type, payload); };
-async function saveEvent(code, type, payload) {
-  if (pool) await pool.query('INSERT INTO auction_events(room_code,type,payload) VALUES($1,$2,$3)', [code,type,payload]);
-}
+const emitRoom = (code) => io.to(code).emit('room:update', publicRoom(rooms.get(code)));
 function publicRoom(r) {
-  return { code:r.code, name:r.name, host:r.host, purse:r.purse, bidIncrement:r.bidIncrement, timerSeconds:r.timerSeconds, status:r.status, teams:[...r.teams.values()], players:r.players, currentPlayer:r.players.find(p=>p.id===r.currentPlayerId) ?? null, currentBid:r.currentBid, leadingTeam:r.leadingTeam, endsAt:r.endsAt };
+  return { code:r.code, name:r.name, host:r.host, purse:r.purse, bidIncrement:r.bidIncrement,
+    timerSeconds:r.timerSeconds, status:r.status, teams:[...r.teams.values()], players:r.players,
+    currentPlayer:r.players.find(p=>p.id===r.currentPlayerId) ?? null, currentBid:r.currentBid,
+    leadingTeam:r.leadingTeam, endsAt:r.endsAt };
+}
+async function saveEvent(code,type,payload) {
+  if (pool) await pool.query('INSERT INTO auction_events(room_code,type,payload) VALUES($1,$2,$3)',[code,type,payload]);
 }
 async function persistRoom(r) {
   if (!pool) return;
-  await pool.query('INSERT INTO auction_rooms(code,name,host,purse,bid_increment,timer_seconds,status) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(code) DO UPDATE SET status=EXCLUDED.status', [r.code,r.name,r.host,r.purse,r.bidIncrement,r.timerSeconds,r.status]);
-  for (const t of r.teams.values()) await pool.query('INSERT INTO auction_teams(room_code,name,purse,roster) VALUES($1,$2,$3,$4) ON CONFLICT(room_code,name) DO UPDATE SET purse=EXCLUDED.purse,roster=EXCLUDED.roster',[r.code,t.name,t.purse,JSON.stringify(t.roster)]);
+  const c=await pool.connect();
+  try {
+    await c.query('BEGIN');
+    await c.query(`INSERT INTO auction_rooms(code,name,host,purse,bid_increment,timer_seconds,status,current_player_id,current_bid,leading_team,ends_at,paused_remaining)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+      ON CONFLICT(code) DO UPDATE SET status=EXCLUDED.status,current_player_id=EXCLUDED.current_player_id,
+      current_bid=EXCLUDED.current_bid,leading_team=EXCLUDED.leading_team,ends_at=EXCLUDED.ends_at,paused_remaining=EXCLUDED.paused_remaining`,
+      [r.code,r.name,r.host,r.purse,r.bidIncrement,r.timerSeconds,r.status,r.currentPlayerId,r.currentBid,r.leadingTeam,r.endsAt,r.pausedRemaining]);
+    for (const t of r.teams.values()) await c.query(`INSERT INTO auction_teams(room_code,name,purse,roster) VALUES($1,$2,$3,$4)
+      ON CONFLICT(room_code,name) DO UPDATE SET purse=EXCLUDED.purse,roster=EXCLUDED.roster`,[r.code,t.name,t.purse,JSON.stringify(t.roster)]);
+    for (const p of r.players) await c.query(`INSERT INTO auction_players(room_code,player_id,name,role,base_price,status,sold_to,sold_price)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(room_code,player_id) DO UPDATE SET status=EXCLUDED.status,sold_to=EXCLUDED.sold_to,sold_price=EXCLUDED.sold_price`,
+      [r.code,p.id,p.name,p.role,p.basePrice,p.status,p.soldTo,p.soldPrice]);
+    await c.query('COMMIT');
+  } catch(e) { await c.query('ROLLBACK'); throw e; } finally { c.release(); }
 }
-function getRoom(code) { const r=rooms.get(String(code).toUpperCase()); if (!r) throw Object.assign(new Error('Room not found'),{statusCode:404}); return r; }
-
-app.get('/health', async () => ({ ok:true, service:'boundary-api', database:!!pool, timestamp:new Date().toISOString() }));
-app.get('/api/rooms/:code', async req => publicRoom(getRoom(req.params.code)));
-app.post('/api/rooms', async (req, reply) => {
-  const b=req.body ?? {}; const host=String(b.host ?? '').trim(); const name=String(b.name ?? 'Boundary Auction').trim();
-  if (!host) return reply.code(400).send({error:'Host name is required'});
-  const code=randomBytes(3).toString('hex').toUpperCase();
-  const purse=Math.max(100,Number(b.purse)||10000), bidIncrement=Math.max(1,Number(b.bidIncrement)||10), timerSeconds=Math.min(120,Math.max(10,Number(b.timerSeconds)||20));
-  const r={code,name,host,purse,bidIncrement,timerSeconds,status:'waiting',teams:new Map(),players:[],currentPlayerId:null,currentBid:0,leadingTeam:null,endsAt:null,pausedRemaining:null};
-  r.teams.set(host,{name:host,purse,roster:[],isHost:true});
-  rooms.set(code,r); await persistRoom(r); await saveEvent(code,'room_created',{host,name});
-  return reply.code(201).send(publicRoom(r));
-});
-app.post('/api/rooms/:code/join', async (req,reply) => {
-  const r=getRoom(req.params.code), name=String(req.body?.teamName??'').trim();
-  if (!name) return reply.code(400).send({error:'Team name is required'});
-  if (r.teams.has(name)) return reply.code(409).send({error:'Team name already exists'});
-  if (r.teams.size>=10) return reply.code(409).send({error:'Room is full (10 teams maximum)'});
-  if (r.status!=='waiting') return reply.code(409).send({error:'Auction already started'});
-  r.teams.set(name,{name,purse:r.purse,roster:[],isHost:false}); await persistRoom(r); emitRoom(r.code,'room:update',publicRoom(r)); return publicRoom(r);
-});
-app.post('/api/rooms/:code/players', async (req,reply) => {
-  const r=getRoom(req.params.code); if (req.body?.actor!==r.host) return reply.code(403).send({error:'Only the host can add players'});
-  const list=Array.isArray(req.body.players)?req.body.players:[req.body.player];
-  for (const p of list.filter(Boolean)) {
-    const id=String(p.id??randomBytes(5).toString('hex'));
-    if (r.players.some(x=>x.id===id)) continue;
-    const player={id,name:String(p.name??'Unnamed Player'),role:String(p.role??'All-rounder'),basePrice:Math.max(1,Number(p.basePrice)||20),status:'queued',soldTo:null,soldPrice:null};
-    r.players.push(player);
-    if(pool) await pool.query('INSERT INTO auction_players(room_code,player_id,name,role,base_price) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING',[r.code,id,player.name,player.role,player.basePrice]);
-  }
-  emitRoom(r.code,'room:update',publicRoom(r)); return reply.code(201).send(publicRoom(r));
-});
-app.post('/api/rooms/:code/start', async (req,reply) => {
-  const r=getRoom(req.params.code); if(req.body?.actor!==r.host) return reply.code(403).send({error:'Only host can start'});
-  if(!r.players.length) return reply.code(400).send({error:'Add players before starting'});
-  r.status='live'; const p=r.players.find(x=>x.status==='queued'); r.currentPlayerId=p?.id??null; r.currentBid=p?.basePrice??0; r.leadingTeam=null; r.endsAt=Date.now()+r.timerSeconds*1000;
-  await persistRoom(r); await saveEvent(r.code,'auction_started',{}); emitRoom(r.code,'room:update',publicRoom(r)); return publicRoom(r);
-});
-app.post('/api/rooms/:code/bid', async (req,reply) => {
-  const r=getRoom(req.params.code), team=r.teams.get(String(req.body?.teamName??''));
-  if(r.status!=='live'||!r.currentPlayerId) return reply.code(409).send({error:'No active player'});
-  if(!team) return reply.code(404).send({error:'Team not found'});
-  const amount=Number(req.body?.amount), minimum=r.currentBid+(r.leadingTeam?r.bidIncrement:0);
-  if(!Number.isFinite(amount)||amount<minimum) return reply.code(400).send({error:`Bid must be at least ${minimum}`});
-  if(team.purse<amount) return reply.code(400).send({error:'Insufficient purse'});
-  if(Date.now()>r.endsAt) return reply.code(409).send({error:'Bidding timer expired'});
-  r.currentBid=amount; r.leadingTeam=team.name; r.endsAt=Date.now()+r.timerSeconds*1000;
-  await saveEvent(r.code,'bid',{team:team.name,amount}); emitRoom(r.code,'room:update',publicRoom(r)); return publicRoom(r);
-});
-app.post('/api/rooms/:code/settle', async (req,reply) => {
-  const r=getRoom(req.params.code); if(req.body?.actor!==r.host) return reply.code(403).send({error:'Only host can settle'});
-  const p=r.players.find(x=>x.id===r.currentPlayerId); if(!p) return reply.code(409).send({error:'No active player'});
+function getRoom(code) { const r=rooms.get(String(code).toUpperCase()); if(!r) throw fail('Room not found',404); return r; }
+function hostOnly(r,actor) { if(actor!==r.host) throw fail('Only the host can perform this action',403); }
+async function settle(r,automatic=false) {
+  const p=r.players.find(x=>x.id===r.currentPlayerId); if(!p || !['live','paused'].includes(r.status)) return;
   const t=r.leadingTeam?r.teams.get(r.leadingTeam):null;
-  if(t){ if(t.purse<r.currentBid) return reply.code(409).send({error:'Winning team purse changed'}); t.purse-=r.currentBid; t.roster.push({id:p.id,name:p.name,role:p.role,price:r.currentBid}); p.status='sold';p.soldTo=t.name;p.soldPrice=r.currentBid; }
-  else p.status='unsold';
-  if(pool){ await pool.query('UPDATE auction_players SET status=$3,sold_to=$4,sold_price=$5 WHERE room_code=$1 AND player_id=$2',[r.code,p.id,p.status,p.soldTo,p.soldPrice]); }
-  await saveEvent(r.code,p.status,{player:p.name,team:p.soldTo,price:p.soldPrice});
-  const next=r.players.find(x=>x.status==='queued'); r.currentPlayerId=next?.id??null;r.currentBid=next?.basePrice??0;r.leadingTeam=null;r.endsAt=next?Date.now()+r.timerSeconds*1000:null;
-  if(!next) r.status='completed'; await persistRoom(r); emitRoom(r.code,'room:update',publicRoom(r)); return publicRoom(r);
+  if(t) {
+    if(t.purse<r.currentBid) throw fail('Winning team purse changed',409);
+    t.purse-=r.currentBid; t.roster.push({id:p.id,name:p.name,role:p.role,price:r.currentBid});
+    p.status='sold';p.soldTo=t.name;p.soldPrice=r.currentBid;
+  } else p.status='unsold';
+  const next=r.players.find(x=>x.status==='queued');
+  r.currentPlayerId=next?.id??null;r.currentBid=next?.basePrice??0;r.leadingTeam=null;
+  r.endsAt=next?now()+r.timerSeconds*1000:null;r.status=next?'live':'completed';r.pausedRemaining=null;
+  await persistRoom(r); await saveEvent(r.code,automatic?'auto_settle':p.status,{player:p.name,team:p.soldTo,price:p.soldPrice});
+  emitRoom(r.code);
+}
+app.setErrorHandler((error,req,reply)=>{ req.log.error(error); reply.code(error.statusCode||500).send({error:error.statusCode?error.message:'Internal server error'}); });
+app.get('/health', async (_req,reply) => {
+  let database='not_configured';
+  if(pool) { try { await pool.query('SELECT 1'); database='connected'; } catch { database='disconnected'; reply.code(503); } }
+  return {ok:database!=='disconnected',service:'boundary-api',database,timestamp:new Date().toISOString()};
 });
-app.post('/api/rooms/:code/control', async (req,reply) => {
-  const r=getRoom(req.params.code); if(req.body?.actor!==r.host) return reply.code(403).send({error:'Only host can control auction'});
-  const action=req.body?.action;
-  if(action==='pause'&&r.status==='live'){r.pausedRemaining=Math.max(0,r.endsAt-Date.now());r.endsAt=null;r.status='paused';}
-  else if(action==='resume'&&r.status==='paused'){r.endsAt=Date.now()+(r.pausedRemaining??r.timerSeconds*1000);r.status='live';r.pausedRemaining=null;}
-  else if(action==='extend'&&r.status==='live'){r.endsAt+=10000;}
-  else return reply.code(409).send({error:'Control unavailable in current state'});
-  await persistRoom(r); await saveEvent(r.code,action,{});emitRoom(r.code,'room:update',publicRoom(r));return publicRoom(r);
+app.get('/api/rooms/:code', async req=>publicRoom(getRoom(req.params.code)));
+app.post('/api/rooms', async (req,reply) => {
+  const b=req.body??{},host=String(b.host??'').trim(),name=String(b.name??'Boundary Auction').trim();
+  if(!host) throw fail('Host name is required');
+  const purse=Math.min(100000000,Math.max(100,Number(b.purse)||10000));
+  const bidIncrement=Math.min(1000000,Math.max(1,Number(b.bidIncrement)||10));
+  const timerSeconds=Math.min(120,Math.max(10,Number(b.timerSeconds)||20));
+  let code=roomCode(); while(rooms.has(code)) code=roomCode();
+  const r={code,name,host,purse,bidIncrement,timerSeconds,status:'waiting',teams:new Map(),players:[],currentPlayerId:null,currentBid:0,leadingTeam:null,endsAt:null,pausedRemaining:null};
+  r.teams.set(host,{name:host,purse,roster:[],isHost:true});rooms.set(code,r);
+  await persistRoom(r);await saveEvent(code,'room_created',{host,name});reply.code(201);return publicRoom(r);
 });
-io.on('connection', socket=>{socket.on('room:join',code=>socket.join(String(code).toUpperCase()));});
+app.post('/api/rooms/:code/join',async(req,reply)=>{
+  const r=getRoom(req.params.code),name=String(req.body?.teamName??'').trim();
+  if(!name)throw fail('Team name is required');if(r.teams.has(name))throw fail('Team name already exists',409);
+  if(r.teams.size>=10)throw fail('Room is full (10 teams maximum)',409);if(r.status!=='waiting')throw fail('Auction already started',409);
+  r.teams.set(name,{name,purse:r.purse,roster:[],isHost:false});await persistRoom(r);emitRoom(r.code);return publicRoom(r);
+});
+app.post('/api/rooms/:code/players',async(req,reply)=>{
+  const r=getRoom(req.params.code);hostOnly(r,req.body?.actor);if(r.status!=='waiting')throw fail('Players can only be added before the auction',409);
+  const list=Array.isArray(req.body.players)?req.body.players:[req.body.player];
+  if(!list.length||list.length>500)throw fail('Provide between 1 and 500 players');
+  for(const p of list.filter(Boolean)){
+    const name=String(p.name??'').trim();if(!name)throw fail('Player name is required');
+    const id=String(p.id??randomBytes(5).toString('hex'));if(r.players.some(x=>x.id===id))continue;
+    r.players.push({id,name,role:String(p.role??'All-rounder'),basePrice:Math.max(1,Number(p.basePrice)||20),status:'queued',soldTo:null,soldPrice:null});
+  }
+  await persistRoom(r);emitRoom(r.code);reply.code(201);return publicRoom(r);
+});
+app.post('/api/rooms/:code/start',async req=>{
+  const r=getRoom(req.params.code);hostOnly(r,req.body?.actor);
+  if(r.status!=='waiting'||!r.players.length)throw fail('Add players before starting, and start only once',409);
+  const p=r.players.find(x=>x.status==='queued');r.status='live';r.currentPlayerId=p?.id??null;r.currentBid=p?.basePrice??0;r.endsAt=now()+r.timerSeconds*1000;
+  await persistRoom(r);await saveEvent(r.code,'auction_started',{});emitRoom(r.code);return publicRoom(r);
+});
+app.post('/api/rooms/:code/bid',async req=>{
+  const r=getRoom(req.params.code),team=r.teams.get(String(req.body?.teamName??''));
+  if(r.status!=='live'||!r.currentPlayerId)throw fail('No active player',409);
+  if(!team)throw fail('Team not found',404);
+  if(r.endsAt&&now()>=r.endsAt){await settle(r,true);throw fail('Bidding timer expired',409);}
+  const amount=Number(req.body?.amount),minimum=r.currentBid+(r.leadingTeam?r.bidIncrement:0);
+  if(!Number.isSafeInteger(amount)||amount<minimum)throw fail('Bid must be at least '+minimum);
+  if(team.purse<amount)throw fail('Insufficient purse');
+  if(team.roster.length>=25)throw fail('Squad limit of 25 players reached',409);
+  r.currentBid=amount;r.leadingTeam=team.name;r.endsAt=now()+r.timerSeconds*1000;
+  await persistRoom(r);await saveEvent(r.code,'bid',{team:team.name,amount});emitRoom(r.code);return publicRoom(r);
+});
+app.post('/api/rooms/:code/settle',async req=>{
+  const r=getRoom(req.params.code);hostOnly(r,req.body?.actor);if(r.status!=='live')throw fail('Auction is not live',409);
+  await settle(r);return publicRoom(r);
+});
+app.post('/api/rooms/:code/control',async req=>{
+  const r=getRoom(req.params.code);hostOnly(r,req.body?.actor);const action=req.body?.action;
+  if(action==='pause'&&r.status==='live'){r.pausedRemaining=Math.max(0,(r.endsAt??now())-now());r.endsAt=null;r.status='paused';}
+  else if(action==='resume'&&r.status==='paused'){r.endsAt=now()+(r.pausedRemaining??r.timerSeconds*1000);r.status='live';r.pausedRemaining=null;}
+  else if(action==='extend'&&r.status==='live'){r.endsAt=(r.endsAt??now())+10000;}
+  else throw fail('Control unavailable in current state',409);
+  await persistRoom(r);await saveEvent(r.code,action,{});emitRoom(r.code);return publicRoom(r);
+});
+io.on('connection',socket=>socket.on('room:join',code=>{if(typeof code==='string'&&rooms.has(code.toUpperCase()))socket.join(code.toUpperCase());}));
+async function restoreRooms(){
+  if(!pool)return;
+  const {rows}=await pool.query('SELECT * FROM auction_rooms');
+  for(const row of rows){
+    const [teams,players]=await Promise.all([
+      pool.query('SELECT * FROM auction_teams WHERE room_code=$1',[row.code]),
+      pool.query('SELECT * FROM auction_players WHERE room_code=$1 ORDER BY name',[row.code])
+    ]);
+    const r={code:row.code,name:row.name,host:row.host,purse:Number(row.purse),bidIncrement:Number(row.bid_increment),timerSeconds:row.timer_seconds,
+      status:row.status,teams:new Map(teams.rows.map(t=>[t.name,{name:t.name,purse:Number(t.purse),roster:t.roster,isHost:t.name===row.host}])),
+      players:players.rows.map(p=>({id:p.player_id,name:p.name,role:p.role,basePrice:Number(p.base_price),status:p.status,soldTo:p.sold_to,soldPrice:p.sold_price===null?null:Number(p.sold_price)})),
+      currentPlayerId:row.current_player_id,currentBid:Number(row.current_bid),leadingTeam:row.leading_team,endsAt:row.ends_at===null?null:Number(row.ends_at),pausedRemaining:row.paused_remaining===null?null:Number(row.paused_remaining)};
+    if(r.status==='live'&&r.endsAt&&r.endsAt<now()) await settle(r,true);
+    rooms.set(r.code,r);
+  }
+}
+const timer=setInterval(()=>{for(const r of rooms.values())if(r.status==='live'&&r.endsAt&&now()>=r.endsAt)settle(r,true).catch(e=>app.log.error(e));},500);
+timer.unref();
+await initDb();await restoreRooms();
 const port=Number(process.env.PORT)||4000;
-await initDb();
-httpServer.listen(port,'0.0.0.0',()=>app.log.info(`Boundary API listening on ${port}`));
+await app.listen({port,host:'0.0.0.0'});
+app.log.info({port,rooms:rooms.size},'Boundary API ready');
+const shutdown=async()=>{clearInterval(timer);await io.close();await app.close();if(pool)await pool.end();process.exit(0);};
+process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);
