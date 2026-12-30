@@ -2,12 +2,27 @@
   "name": "boundary-cricket-auction",
   "private": true,
   "version": "0.1.0",
-  "workspaces": ["apps/api", "apps/web"],
+  "workspaces": [
+    "apps/api",
+    "apps/web"
+  ],
   "scripts": {
     "dev": "concurrently \"npm run dev -w @boundary/api\" \"npm run dev -w @boundary/web\"",
     "build": "npm run build -w @boundary/web",
-    "start": "npm run start -w @boundary/api"
+    "start": "npm run start -w @boundary/api",
+    "android:add": "npx cap add android",
+    "android:sync": "npm run build -w @boundary/web && npx cap sync android",
+    "android:open": "npx cap open android"
   },
-  "devDependencies": { "concurrently": "^9.1.2" },
-  "engines": { "node": ">=20" }
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "@capacitor/cli": "^8.7.2"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.7.2",
+    "@capacitor/core": "^8.7.2"
+  }
 }
