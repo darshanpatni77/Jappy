@@ -1,0 +1,13 @@
+{
+  "name": "boundary-cricket-auction",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": ["apps/api", "apps/web"],
+  "scripts": {
+    "dev": "concurrently \"npm run dev -w @boundary/api\" \"npm run dev -w @boundary/web\"",
+    "build": "npm run build -w @boundary/web",
+    "start": "npm run start -w @boundary/api"
+  },
+  "devDependencies": { "concurrently": "^9.1.2" },
+  "engines": { "node": ">=20" }
+}
