@@ -227,13 +227,14 @@ async function runAiBids(r){
   aiBusyRooms.add(r.code);
   try{
     const player=r.players.find(p=>p.id===r.currentPlayerId);if(!player)return;
+    let changed=false,bidEvent=null;
     for(const team of r.teams.values()){
       if(!team.isAI||team.aiBidPlayerId===player.id||team.name===r.leadingTeam)continue;
       const decision=chooseAiBid({team,player,currentBid:r.currentBid,bidIncrement:r.bidIncrement,leadingTeam:r.leadingTeam});
-      team.aiBidPlayerId=player.id;
-      if(decision){r.currentBid=decision.amount;r.leadingTeam=team.name;r.endsAt=now()+r.timerSeconds*1000;await persistRoom(r);await saveEvent(r.code,'ai_bid',{team:team.name,amount:decision.amount,cap:decision.cap,roleNeed:decision.roleNeed});emitRoom(r.code);break;}
+      team.aiBidPlayerId=player.id;changed=true;
+      if(decision){r.currentBid=decision.amount;r.leadingTeam=team.name;r.endsAt=now()+r.timerSeconds*1000;bidEvent={team:team.name,amount:decision.amount,cap:decision.cap,roleNeed:decision.roleNeed};break;}
     }
-    await persistRoom(r);
+    if(changed){await persistRoom(r);if(bidEvent){await saveEvent(r.code,'ai_bid',bidEvent);emitRoom(r.code);}}
   }catch(error){app.log.error(error);}finally{aiBusyRooms.delete(r.code);}
 }
 const timer=setInterval(()=>{for(const r of rooms.values())if(r.status==='live'&&r.endsAt){if(now()>=r.endsAt)settle(r,true).catch(e=>app.log.error(e));else runAiBids(r);}},500);
