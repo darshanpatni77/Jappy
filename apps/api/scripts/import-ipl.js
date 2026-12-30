@@ -83,7 +83,8 @@ async function main(){
       ALTER TABLE player_seasons ADD COLUMN IF NOT EXISTS competition TEXT NOT NULL DEFAULT 'IPL';
       ALTER TABLE player_seasons DROP CONSTRAINT IF EXISTS player_seasons_pkey;
       ALTER TABLE player_seasons ADD CONSTRAINT player_seasons_pkey PRIMARY KEY(competition,season,team,player_id);
-      CREATE INDEX IF NOT EXISTS player_seasons_lookup_idx ON player_seasons(competition,season,team);
+      DROP INDEX IF EXISTS player_seasons_lookup_idx;
+      CREATE INDEX player_seasons_lookup_idx ON player_seasons(competition,season,team);
     `);
     for(const p of players.values()){
       const batting=p.batting.size,bowling=p.bowling.size;
