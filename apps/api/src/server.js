@@ -132,7 +132,7 @@ app.setErrorHandler((error,req,reply)=>{ req.log.error(error); reply.code(error.
 app.get('/health', async (_req,reply) => {
   let database='not_configured';
   if(pool) { try { await pool.query('SELECT 1'); database='connected'; } catch { database='disconnected'; reply.code(503); } }
-  return {ok:database!=='disconnected',service:'boundary-api',database,timestamp:new Date().toISOString()};
+  return {ok:database!=='disconnected',service:'boundary-api',version:'2026-12-30',database,features:{aiStrategyProfiles:true,competitionCatalog:true,roomCleanup:true,redisFanout:true},timestamp:new Date().toISOString()};
 });
 app.get('/api/catalog/seasons',async req=>{
   if(!pool)throw fail('Player catalogue requires the database',503);
