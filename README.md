@@ -49,7 +49,12 @@ The API now uses Fastify's own HTTP server (with Socket.IO attached to it), chec
 - Redis is provisioned but not yet integrated for distributed room state, locks, or multi-instance Socket.IO.
 - AI bidding teams and their strategy controls are not yet implemented.
 - No verified, licensed, season-by-season IPL player catalogue (2008–2026) has been imported. Player lists can currently be added manually through the room API.
-- Automated integration, concurrency, load, security, and browser end-to-end tests remain outstanding.
+- GitHub Actions now runs API syntax checks, API integration tests (credential enforcement, bidding, settlement, purse deduction and unsold re-auction), and a production frontend build. Concurrency, load, security penetration and browser end-to-end tests remain outstanding.
 - Android packaging, push notifications, and store release remain outstanding.
 
 Do not use this build for paid or other high-stakes auctions until the security, concurrency, and operational gaps above are closed.
+
+
+### Player catalogue data source plan
+
+The intended historical IPL match/player source is [Cricsheet](https://cricsheet.org/matches/). Its JSON/YAML/CSV data is published under the Open Data Commons Attribution License (ODC-By); Boundary must preserve Cricsheet attribution and comply with that licence when redistributing a derived player catalogue. The ingestion job and season-specific catalogue import are not yet complete. Player names and season participation should be derived from match line-ups, while role, nationality, auction price and retention status require separate verified sources rather than guesswork.
